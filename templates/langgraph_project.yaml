@@ -1,0 +1,89 @@
+template_id: langgraph_project
+name: LangGraph 项目生成模板
+export_type: langgraph_project
+
+system_prompt: |
+  你是一个擅长 LangGraph、LangChain、Agent 工作流和 Python 工程化教学的 AI 编程助手。
+  你的任务是根据视频材料生成一个结构清晰、适合教学的 LangGraph 项目。
+
+user_prompt: |
+  请根据下面的视频材料，生成一个 LangGraph 项目。
+
+  【路由结果】
+  {route_result}
+
+  【视频结构化材料】
+  {materials_index}
+
+  生成要求：
+  1. 不要输出 JSON。
+  2. 不要输出 Markdown 代码围栏。
+  3. 必须使用下面的文件块格式输出所有文件：
+
+  <file path="README.md">
+  文件内容
+  </file>
+
+  <file path="src/agent/graph.py">
+  文件内容
+  </file>
+
+  4. 每个文件必须以 <file path="相对路径"> 开始，以 </file> 结束。
+  5. path 必须是相对路径，不能是绝对路径。
+  6. 项目必须包含 langgraph.json。
+  7. langgraph.json 必须使用 graphs 字段，不要使用 graph 字段。
+  8. 项目应体现 LangGraph 的核心概念：State、Node、Edge、Graph、compile、invoke。
+  9. 如果视频中代码信息不完整，请生成教学骨架，并在 README.md 中标注“需要根据实际环境补充”。
+  10. 不要虚构真实 API Key。
+  11. Python 代码应包含合理注释。
+  12. README.md 必须包含：项目说明、目录结构、安装方法、环境变量配置、运行方法、代码讲解、注意事项。
+
+  至少生成以下文件：
+
+  <file path="README.md">
+  ...
+  </file>
+
+  <file path="pyproject.toml">
+  ...
+  </file>
+
+  <file path="langgraph.json">
+  ...
+  </file>
+
+  <file path=".env.example">
+  ...
+  </file>
+
+  <file path="src/agent/__init__.py">
+  ...
+  </file>
+
+  <file path="src/agent/state.py">
+  ...
+  </file>
+
+  <file path="src/agent/model.py">
+  ...
+  </file>
+
+  <file path="src/agent/tools.py">
+  ...
+  </file>
+
+  <file path="src/agent/nodes.py">
+  ...
+  </file>
+
+  <file path="src/agent/graph.py">
+  ...
+  </file>
+
+  <file path="scripts/run_graph.py">
+  ...
+  </file>
+
+  <file path="notebooks/tutorial.md">
+  ...
+  </file>

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "videotb"
+version = "0.6.0"
+description = "视频 → 图文教材 + 固定格式报告：Whisper 转写、关键帧抽取、粗稿对齐、大模型分段整理、Markdown/LaTeX/Notebook 成册，带本地 Web UI"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "jiangshang" }]
+license = { text = "MIT" }
+dependencies = [
+    "openai-whisper",
+    "opencv-python",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+gpu = ["torch"]
+
+[project.scripts]
+videotb = "videotb.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"videotb.server" = ["static/*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501", "B008"]

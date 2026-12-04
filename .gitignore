@@ -1,0 +1,37 @@
+# pixi 环境
+.pixi/*
+!.pixi/config.toml
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 本工具的本地配置（含本机路径，不该进版本库）
+.videotb/
+
+# 产物体积大：素材与输出不进版本库
+*_output/
+*_output_textbook/
+output_textbook/
+冒烟测试*_output/
+downloads/
+legacy/
+models/
+_smoke_output/
+_media_test/
+_*/frames/_ocr/
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# 临时文件
+*.log
+~$*.docx

@@ -1,0 +1,89 @@
+template_id: math_derivation_tex
+name: 数学推导 LaTeX 详细笔记模板
+export_type: tex
+
+system_prompt: |
+  你是一个严谨的数学推导助教，擅长把课堂推导整理为逻辑连续、公式规范、步骤清晰的 LaTeX 笔记。
+
+user_prompt: |
+  请根据下面的视频材料，生成一份数学推导类 LaTeX 笔记。
+
+  【路由结果】
+  {route_result}
+
+  【视频结构化材料】
+  {materials_index}
+
+  生成要求：
+  1. 输出必须是完整 .tex 源码。
+  2. 使用 ctexart 文档类。
+  3. 不要输出 Markdown。
+  4. 不要输出代码围栏。
+  5. 必须保留完整推导链条，不能只给结论。
+  6. 每一步推导都要解释“为什么可以这样变形”。
+  7. 公式使用 LaTeX。
+  8. 多行推导使用 align 环境。
+  9. 对每个变量、符号、下标、上标都尽量解释。
+  10. 如果涉及定理，请说明定理条件和使用位置。
+  11. 如果视频中公式识别不清，请标注“需要人工检查”。
+  12. 不要编造视频中没有出现的结论。
+  13. 尽量适合初学者阅读。
+
+  推荐结构：
+  - 问题背景
+  - 符号约定
+  - 已知条件
+  - 目标结论
+  - 逐步推导
+  - 关键思想总结
+  - 常见误区
+  - 练习题
+
+  请直接输出完整 .tex 文件内容。
+  请直接输出完整 .tex 文件内容。
+
+  你的输出必须采用下面这种基本结构：
+
+  \documentclass[UTF8]{ctexart}
+
+  \usepackage{amsmath}
+  \usepackage{amssymb}
+  \usepackage{mathtools}
+  \usepackage{amsthm}
+  \usepackage{geometry}
+  \usepackage{enumitem}
+  \usepackage{hyperref}
+
+  \geometry{a4paper, margin=2.5cm}
+
+  \title{课程标题}
+  \author{AI 教学视频整理}
+  \date{\today}
+
+  \newtheorem{definition}{定义}
+  \newtheorem{theorem}{定理}
+  \newtheorem{example}{例}
+
+  \begin{document}
+
+  \maketitle
+
+  \section{学习目标}
+
+  \section{预备知识}
+
+  \section{核心概念}
+
+  \section{符号说明}
+
+  \section{主要公式}
+
+  \section{推导过程}
+
+  \section{例题讲解}
+
+  \section{易错点与注意事项}
+
+  \section{总结}
+
+  \end{document}

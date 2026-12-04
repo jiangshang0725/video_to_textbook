@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>videotb · 视频转图文教材</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c7cff'/%3E%3Cpath d='M11 9l12 7-12 7z' fill='white'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+<div class="app">
+
+  <!-- ==================================================== 侧边栏 -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">VT</div>
+      <div class="brand-text">
+        <span class="brand-name">videotb</span>
+        <span class="brand-sub">视频 → 图文教材</span>
+      </div>
+    </div>
+
+    <button id="btn-new" class="btn btn-primary btn-block">＋ 新建任务</button>
+
+    <div class="side-section">
+      <div class="side-head">
+        <span>工作区 <b id="ws-count" class="faint">0</b></span>
+        <button id="btn-refresh" class="icon-btn" title="刷新列表">⟳</button>
+      </div>
+      <input id="ws-search" class="input input-sm" placeholder="搜索名称…" />
+      <ul id="ws-list" class="ws-list"></ul>
+    </div>
+
+    <div class="side-foot">
+      <div id="env-ffmpeg" class="env-line"><span class="dot"></span><span>检测 ffmpeg…</span></div>
+      <div class="env-line"><span class="dot" style="background:var(--accent);box-shadow:0 0 8px var(--accent)"></span><span id="env-root" class="mono">…</span></div>
+    </div>
+  </aside>
+
+  <!-- ==================================================== 主区 -->
+  <main class="main">
+    <header class="topbar">
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-view="studio">⚡ 工作室</button>
+        <button class="tab" data-view="preview">📖 预览 <span class="count" id="cnt-md">0</span></button>
+        <button class="tab" data-view="frames">🖼 截图 <span class="count" id="cnt-frames">0</span></button>
+        <button class="tab" data-view="files">📦 文件</button>
+      </nav>
+      <div class="topbar-right">
+        <span id="run-pill" class="pill hidden"></span>
+        <button id="theme-btn" class="icon-btn" title="切换主题">◐</button>
+      </div>
+    </header>
+
+    <div class="views">
+
+      <!-- -------------------------------------------------- 工作室 -->
+      <section class="view active" id="view-studio">
+        <div class="studio">
+          <!-- 左：配置 -->
+          <div>
+                        <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="num">1</span> 视频</div>
+                <span class="card-sub">选个文件就能跑，其余交给自动</span>
+              </div>
+
+              <div class="field" style="margin-bottom:12px">
+                <label class="label" for="f-video">视频 / 音频文件</label>
+                <div class="row">
+                  <input id="f-video" class="input mono" placeholder="E:\Video\xxx.mp4 或 xxx.wav（点「选择文件…」弹 Windows 对话框）" />
+                  <button id="btn-pick" class="btn btn-sm btn-primary">选择文件…</button>
+                  <button id="btn-browse" class="btn btn-sm btn-ghost" title="内置浏览器（无桌面会话时用）">内置</button>
+                  <button id="btn-probe" class="btn btn-sm">探测</button>
+                </div>
+                <div class="hint" id="video-meta">支持视频 mp4/mkv/flv/mov/avi/webm，也支持纯音频 wav/mp3/m4a（纯音频会自动跳过抽帧）</div>
+              </div>
+
+              <div class="field" style="margin-bottom:12px">
+                <label class="label" for="f-url">视频链接 <span class="faint" id="download-hint">B站 / YouTube / 直链</span></label>
+                <div class="row">
+                  <input id="f-url" class="input mono" placeholder="https://www.bilibili.com/video/BV… 或 https://…/x.mp4" />
+                  <button id="btn-download" class="btn btn-sm">下载到本地</button>
+                </div>
+                <div class="hint" id="download-status">下载完会自动填进上面的「视频文件」，接着点运行即可。</div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label class="label" for="f-title">教材标题 <span class="faint">（留空自动）</span></label>
+                  <input id="f-title" class="input" placeholder="自动" />
+                </div>
+                <div class="field">
+                  <label class="label" for="f-out">输出目录 <span class="faint">（留空自动命名）</span></label>
+                  <div class="row">
+                    <input id="f-out" class="input mono" placeholder="自动" />
+                    <button id="btn-pick-out" class="btn btn-sm" title="选择输出文件夹">浏览…</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hint" style="margin-top:10px">
+                抽帧间隔、素材页数、模板、导出格式、画面通道、并发全部按素材自动决定；
+                要干预时展开下面的「高级」。
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="num">2</span> 模型</div>
+                <span class="card-sub">OpenAI 兼容接口，本地或云端都行</span>
+              </div>
+
+              <div class="field">
+                <label class="label" for="f-preset">服务预设 <span class="faint" id="preset-hint"></span></label>
+                <select id="f-preset" class="select">
+                  <option value="">自定义…</option>
+                </select>
+              </div>
+
+              <div class="field" style="margin-top:10px">
+                <label class="label" for="f-api-base">API 地址 <span class="faint">（OpenAI 兼容 /v1）</span></label>
+                <input id="f-api-base" class="input mono" placeholder="http://127.0.0.1:11434/v1" />
+              </div>
+
+              <div class="grid-2" style="margin-top:10px">
+                <div class="field">
+                  <label class="label" for="f-api-model">模型 <span class="faint">（可下拉选，也可直接填）</span></label>
+                  <input id="f-api-model" class="input mono" list="model-options" placeholder="qwen3:0.6b" />
+                  <datalist id="model-options"></datalist>
+                </div>
+                <div class="field">
+                  <label class="label" for="f-api-key">API Key <span class="faint" id="key-hint"></span></label>
+                  <input id="f-api-key" class="input mono" type="password" placeholder="本地服务可留空" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="row" style="margin-top:12px">
+                <button id="btn-llm-test" class="btn btn-sm">测试连接</button>
+                <span id="llm-test-result" class="hint">—</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><span class="num">3</span> 高级</div>
+                <span class="card-sub">默认全部自动，一般不用动</span>
+              </div>
+
+              <details class="adv">
+                <summary>转写（Whisper）</summary>
+                <div class="grid-3">
+                  <div class="field">
+                    <label class="label" for="f-model">模型</label>
+                    <select id="f-model" class="select">
+                      <option value="tiny">tiny · 最快</option>
+                      <option value="base">base · 快</option>
+                      <option value="small">small · 平衡</option>
+                      <option value="medium">medium · 准</option>
+                      <option value="large">large · 最准</option>
+                      <option value="turbo">turbo · 新</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-device">设备</label>
+                    <select id="f-device" class="select">
+                      <option value="auto">自动</option>
+                      <option value="cuda">CUDA</option>
+                      <option value="cpu">CPU</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-lang">语言</label>
+                    <input id="f-lang" class="input" placeholder="Chinese" />
+                  </div>
+                </div>
+                <div class="row" style="margin-top:12px; justify-content:space-between">
+                  <label class="switch"><input type="checkbox" id="f-skip" /><span class="track"></span> 复用已有字幕（不重新转写）</label>
+                  <span class="hint">CPU 上 small 已足够</span>
+                </div>
+                <div class="field" style="margin-top:10px">
+                  <label class="label" for="f-model-dir">模型目录 <span class="faint">（权重放哪，留空 = 项目/models/whisper）</span></label>
+                  <input id="f-model-dir" class="input mono" placeholder="自动" />
+                  <div class="hint" id="model-dir-hint">模型只需下载一次；换目录后旧的权重不会自动搬过去。</div>
+                </div>
+                <div class="field hidden" id="transcript-field" style="margin-top:10px">
+                  <label class="label" for="f-transcript">字幕文件路径</label>
+                  <div class="row">
+                    <input id="f-transcript" class="input mono" placeholder="E:\...\transcript\xxx.srt" />
+                    <button id="btn-pick-sub" class="btn btn-sm">选择文件…</button>
+                  </div>
+                  <div class="hint">支持 .srt / .vtt / .txt；选完会自动勾上「复用已有字幕」</div>
+                </div>
+              </details>
+
+              <details class="adv">
+                <summary>抽帧（留空 = 按片长自动）</summary>
+                <div class="grid-3">
+                  <div class="field">
+                    <label class="label" for="f-interval">固定间隔（秒）</label>
+                    <input id="f-interval" class="input" type="number" min="0" step="1" placeholder="自动" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-threshold">场景阈值</label>
+                    <input id="f-threshold" class="input" type="number" step="0.01" min="0.01" max="1" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-mingap">最小间隔（秒）</label>
+                    <input id="f-mingap" class="input" type="number" min="0" step="1" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-step">检测步长（帧）</label>
+                    <input id="f-step" class="input" type="number" min="1" step="1" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-width">保存宽度（px）</label>
+                    <input id="f-width" class="input" type="number" min="320" step="80" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-quality">JPEG 质量</label>
+                    <input id="f-quality" class="input" type="number" min="1" max="100" step="5" />
+                  </div>
+                </div>
+                <div class="row" style="margin-top:12px; justify-content:space-between; flex-wrap:wrap; gap:10px">
+                  <label class="switch"><input type="checkbox" id="f-scene" /><span class="track"></span> 启用场景变化检测</label>
+                  <div class="row" style="gap:6px">
+                    <label class="label nowrap" for="f-limit">只处理前</label>
+                    <input id="f-limit" class="input input-sm" type="number" min="0" step="30" style="width:88px" />
+                    <span class="hint nowrap">秒（0 = 全部，调试用）</span>
+                  </div>
+                </div>
+              </details>
+
+              <details class="adv">
+                <summary>报告与导出（模板 / 格式默认自动）</summary>
+                <div class="grid-3">
+                  <div class="field">
+                    <label class="label" for="f-template">报告模板 <span class="faint" id="template-hint"></span></label>
+                    <select id="f-template" class="select">
+                      <option value="auto">自动（按视频类型）</option>
+                      <option value="lecture_document">讲解文档（分章讲解稿）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-export">导出格式</label>
+                    <select id="f-export" class="select">
+                      <option value="auto">跟随模板</option>
+                      <option value="markdown">Markdown</option>
+                      <option value="ipynb">Jupyter Notebook</option>
+                      <option value="tex">LaTeX / PDF</option>
+                      <option value="langchain_project">工程项目树</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-mode">生成方式</label>
+                    <select id="f-mode" class="select">
+                      <option value="auto">按模型自动</option>
+                      <option value="paged">逐页写解说再装配</option>
+                      <option value="doc">一次写整篇</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-engine">生成引擎</label>
+                    <select id="f-engine" class="select">
+                      <option value="doc">整篇生成（推荐）</option>
+                      <option value="structured">分段拼装（旧）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-profile">模型档位</label>
+                    <select id="f-profile" class="select">
+                      <option value="auto">自动判断</option>
+                      <option value="tiny">tiny（≤1.5B）</option>
+                      <option value="small">small（≤9B）</option>
+                      <option value="medium">medium（≤32B）</option>
+                      <option value="large">large（云端旗舰）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-wire">协议形状 <span class="faint" id="wire-hint"></span></label>
+                    <select id="f-wire" class="select">
+                      <option value="auto">自动</option>
+                      <option value="chat">OpenAI chat</option>
+                      <option value="responses">OpenAI responses</option>
+                      <option value="anthropic">Anthropic messages</option>
+                      <option value="gemini">Gemini</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-3" style="margin-top:10px">
+                  <div class="field">
+                    <label class="label" for="f-maxsegments">最多素材页</label>
+                    <input id="f-maxsegments" class="input" type="number" min="0" max="60" step="1" placeholder="自动" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-chunk">每段秒数</label>
+                    <input id="f-chunk" class="input" type="number" min="0" step="30" placeholder="自动" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-maxchars">每段字数上限</label>
+                    <input id="f-maxchars" class="input" type="number" min="200" step="100" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-workers">并发请求</label>
+                    <input id="f-workers" class="input" type="number" min="0" max="8" step="1" placeholder="自动" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-media">画面理解</label>
+                    <select id="f-media" class="select">
+                      <option value="auto">自动（有 OCR 就用）</option>
+                      <option value="off">关闭（只用文本）</option>
+                      <option value="ocr">OCR 画面文字</option>
+                      <option value="vision">多模态看图</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-vision-frames">每段配图数</label>
+                    <input id="f-vision-frames" class="input" type="number" min="1" max="4" step="1" />
+                  </div>
+                </div>
+
+                <div class="row" style="margin-top:12px; justify-content:space-between; flex-wrap:wrap; gap:10px">
+                  <label class="switch"><input type="checkbox" id="f-offline" /><span class="track"></span> 离线整理（不调用 API）</label>
+                  <label class="switch"><input type="checkbox" id="f-autoreport" /><span class="track"></span> 完整流程末尾自动生成</label>
+                  <label class="switch"><input type="checkbox" id="f-dedupe" /><span class="track"></span> 重复幻灯片去重</label>
+                </div>
+                <div class="hint" id="media-status" style="margin-top:8px">OCR 后端检测中…</div>
+              </details>
+
+              <details class="adv">
+                <summary>环境与来源</summary>
+                <div class="grid-2">
+                  <div class="field">
+                    <label class="label" for="f-ffmpeg">ffmpeg 路径 <span class="faint">（留空自动探测）</span></label>
+                    <input id="f-ffmpeg" class="input mono" placeholder="自动" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-root">输出根目录</label>
+                    <input id="f-root" class="input mono" placeholder="项目根" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-window">粗稿时间窗（秒）</label>
+                    <input id="f-window" class="input" type="number" min="10" step="10" />
+                  </div>
+                  <div class="field">
+                    <label class="label" for="f-dldir">下载目录 <span class="faint">（留空 = 根/downloads）</span></label>
+                    <input id="f-dldir" class="input mono" placeholder="自动" />
+                  </div>
+                </div>
+                <div class="hint" style="margin-top:10px">
+                  配置保存到 <span class="mono">.videotb/config.json</span>，CLI 与界面共用。
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <!-- 右：运行器 -->
+          <div class="runner">
+            <div class="card">
+              <div class="card-head" style="margin-bottom:10px">
+                <div class="card-title"><span class="num">▶</span> 运行</div>
+                <div class="segmented" id="action-seg">
+                  <button data-action="full" class="active">完整</button>
+                  <button data-action="transcribe">转写</button>
+                  <button data-action="frames">抽帧</button>
+                  <button data-action="materials">初稿</button>
+                  <button data-action="report">报告</button>
+                </div>
+              </div>
+
+              <div class="steps" id="steps">
+                <div class="step" data-stage="audio"><span class="dot">✓</span><span class="step-name">提取音频</span><span class="step-time"></span></div>
+                <div class="step" data-stage="transcribe"><span class="dot">✓</span><span class="step-name">语音转写</span><span class="step-time"></span></div>
+                <div class="step" data-stage="frames"><span class="dot">✓</span><span class="step-name">抽取截图</span><span class="step-time"></span></div>
+                <div class="step" data-stage="rough"><span class="dot">✓</span><span class="step-name">生成粗稿</span><span class="step-time"></span></div>
+                <div class="step" data-stage="markdown"><span class="dot">✓</span><span class="step-name">教材初稿</span><span class="step-time"></span></div>
+                <div class="step" data-stage="report"><span class="dot">✓</span><span class="step-name">整理报告</span><span class="step-time"></span></div>
+              </div>
+
+              <div class="progress" id="progress"><i></i></div>
+              <div class="run-meta">
+                <span id="run-stage">待运行</span>
+                <span id="run-elapsed">0.0s</span>
+              </div>
+
+              <div class="row" style="margin-top:12px">
+                <button id="btn-run" class="btn btn-primary" style="flex:1">▶ 开始运行</button>
+                <button id="btn-cancel" class="btn btn-danger hidden">取消</button>
+              </div>
+
+              <div class="console" id="console"><span class="empty">等待任务…</span></div>
+
+              <div class="row" style="margin-top:10px; justify-content:space-between">
+                <span class="hint" id="console-hint">Ctrl / ⌘ + Enter 快速运行</span>
+                <button class="btn btn-ghost btn-sm" id="btn-clear-log">清空日志</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="result-card">
+              <div class="card-head" style="margin-bottom:10px">
+                <div class="card-title"><span class="num">✓</span> 本次产出</div>
+                <span class="tag ok" id="result-tag">完成</span>
+              </div>
+              <div class="stats" style="grid-template-columns:1fr 1fr; margin-bottom:12px">
+                <div class="stat"><div class="k">截图</div><div class="v" id="r-frames">0</div></div>
+                <div class="stat"><div class="k">用时</div><div class="v"><span id="r-elapsed">0</span><small>s</small></div></div>
+              </div>
+              <div class="hint" id="r-report" style="margin-bottom:10px">—</div>
+              <div class="row" style="gap:8px">
+                <button class="btn btn-sm" id="btn-open-preview">打开预览</button>
+                <button class="btn btn-sm" id="btn-open-frames">看截图</button>
+                <button class="btn btn-sm" id="btn-open-files">全部文件</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- -------------------------------------------------- 预览 -->
+      <section class="view" id="view-preview">
+        <div class="hero">
+          <div>
+            <h1 id="pv-title">未选择工作区</h1>
+            <div class="sub" id="pv-sub">从左侧选择一个工作区，或先跑一次任务。</div>
+          </div>
+          <div class="hero-actions">
+            <button class="btn btn-sm hidden" id="btn-pv-close" title="关闭当前预览（Esc）">✕ 关闭</button>
+            <select id="pv-select" class="select" style="width:auto"></select>
+            <button class="btn btn-sm" id="btn-pv-refresh">刷新</button>
+          </div>
+        </div>
+        <div id="pv-empty" class="empty-state">
+          <div>
+            <div class="big">📖</div>
+            <h3>还没有可预览的稿件</h3>
+            <p>跑一次任务，或在左侧点开已有工作区。教材初稿会生成 materials.md，粗稿是 rough.md / rough_slides.md。</p>
+            <button class="btn btn-primary" onclick="document.querySelector('[data-view=studio]').click()">去工作室</button>
+          </div>
+        </div>
+        <div class="doc-layout hidden" id="pv-layout">
+          <nav class="toc"><div class="toc-title">目录</div><div id="pv-toc"></div></nav>
+          <article class="doc" id="pv-doc"></article>
+        </div>
+      </section>
+
+      <!-- -------------------------------------------------- 截图 -->
+      <section class="view" id="view-frames">
+        <div class="hero">
+          <div>
+            <h1 id="fr-title">截图</h1>
+            <div class="sub" id="fr-sub">—</div>
+          </div>
+          <div class="hero-actions">
+            <input id="fr-filter" class="input input-sm" placeholder="按时间过滤，如 03:" style="width:170px" />
+          </div>
+        </div>
+        <div id="fr-empty" class="empty-state">
+          <div><div class="big">🖼</div><h3>没有截图</h3><p>抽帧完成后，这里会按时间顺序列出全部关键帧。</p></div>
+        </div>
+        <div class="gallery" id="gallery"></div>
+      </section>
+
+      <!-- -------------------------------------------------- 文件 -->
+      <section class="view" id="view-files">
+        <div class="hero">
+          <div>
+            <h1 id="fl-title">文件</h1>
+            <div class="sub" id="fl-sub">—</div>
+          </div>
+          <div class="hero-actions">
+            <button class="btn btn-sm" id="btn-zip">打包 ZIP</button>
+            <button class="btn btn-sm" id="btn-reload-files">刷新</button>
+            <button class="btn btn-sm btn-danger" id="btn-delete-ws">删除工作区</button>
+          </div>
+        </div>
+        <div class="card" id="fl-card">
+          <table class="file-table">
+            <thead><tr>
+              <th class="sortable" data-sort="name" title="按文件名排序">文件 <span class="sort-arrow" data-col="name"></span></th>
+              <th class="sortable" data-sort="size" style="width:118px" title="按大小排序">大小 <span class="sort-arrow" data-col="size"></span></th>
+              <th class="sortable" data-sort="mtime" style="width:128px" title="按修改时间排序">修改 <span class="sort-arrow" data-col="mtime"></span></th>
+              <th style="width:230px; text-align:right">操作</th>
+            </tr></thead>
+            <tbody id="fl-body"><tr><td colspan="4" class="faint">未选择工作区</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- 灯箱 -->
+<div class="lightbox hidden" id="lightbox">
+  <div class="lb-top">
+    <span id="lb-title">—</span>
+    <button class="icon-btn" id="lb-close" style="color:#fff">✕</button>
+  </div>
+  <div class="lb-body"><img id="lb-img" alt="" /></div>
+  <div class="lb-nav">
+    <button class="btn btn-sm" id="lb-prev">← 上一张</button>
+    <span class="faint" id="lb-count">0 / 0</span>
+    <button class="btn btn-sm" id="lb-next">下一张 →</button>
+    <button class="btn btn-sm" id="lb-ocr">读画面文字</button>
+  </div>
+  <pre id="lb-ocr-text" class="lb-ocr hidden"></pre>
+</div>
+
+<!-- 选文件弹窗 -->
+<div class="modal hidden" id="modal-browse">
+  <div class="modal-box">
+    <div class="modal-head">
+      <button class="icon-btn" id="br-up" title="上一级">↑</button>
+      <span class="path" id="br-path">—</span>
+      <button class="icon-btn" id="br-close">✕</button>
+    </div>
+    <div class="modal-body" id="br-list"></div>
+    <div class="modal-foot">
+      <span class="hint">只显示常见视频格式；点目录进入，点文件选中</span>
+      <button class="btn btn-sm" id="br-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

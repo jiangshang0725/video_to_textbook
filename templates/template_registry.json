@@ -1,0 +1,96 @@
+{
+  "lecture_document": {
+    "file": "lecture_document.yaml",
+    "video_types": [
+      "math_derivation",
+      "math_course",
+      "physics_course",
+      "theory",
+      "paper_explanation",
+      "detailed_lecture",
+      "software_operation",
+      "politics_course",
+      "other"
+    ],
+    "export_type": "markdown",
+    "description": "讲解文档：按知识模块分章重排（目录/公式速查/术语勘误/页面对照/自测题）"
+  },
+  "code_ipynb": {
+    "file": "code_ipynb.yaml",
+    "video_types": ["code"],
+    "export_type": "ipynb",
+    "description": "代码类教学：输出合法 ipynb JSON"
+  },
+  "detailed_lecture_notes": {
+    "file": "detailed_lecture_notes.yaml",
+    "video_types": ["detailed_lecture", "theory", "other"],
+    "export_type": "markdown",
+    "description": "尽量不丢失细节的视频讲解脉络（逐页流水账版，旧默认）"
+  },
+  "general_markdown": {
+    "file": "general_markdown.yaml",
+    "video_types": ["other"],
+    "export_type": "markdown",
+    "description": "通用 Markdown 教材"
+  },
+  "langchain_project": {
+    "file": "langchain_project.yaml",
+    "video_types": ["project_building"],
+    "export_type": "langchain_project",
+    "description": "LangChain/Agent/TextToSQL 项目：输出整套工程文件"
+  },
+  "langgraph_project": {
+    "file": "langgraph_project.yaml",
+    "video_types": ["project_building"],
+    "export_type": "langgraph_project",
+    "description": "LangGraph 项目：输出整套工程文件"
+  },
+  "markdown_lesson": {
+    "file": "markdown_lesson.yaml",
+    "video_types": ["theory", "paper_explanation"],
+    "export_type": "markdown",
+    "description": "结构化 Markdown 教材（学习目标/概念/例题/练习）"
+  },
+  "math_course_markdown": {
+    "file": "math_course_markdown.yaml",
+    "video_types": ["math_course"],
+    "export_type": "markdown",
+    "description": "数学专业课 Markdown 讲义"
+  },
+  "math_course_tex": {
+    "file": "math_course_tex.yaml",
+    "video_types": ["math_course"],
+    "export_type": "tex",
+    "description": "数学专业课 LaTeX 讲义（可编译）"
+  },
+  "math_derivation_notes": {
+    "file": "math_derivation_notes.yaml",
+    "video_types": ["math_derivation"],
+    "export_type": "markdown",
+    "description": "数学公式与推导详细笔记（旧的逐页版）"
+  },
+  "math_derivation_tex": {
+    "file": "math_derivation_tex.yaml",
+    "video_types": ["math_derivation"],
+    "export_type": "tex",
+    "description": "数学推导 LaTeX 笔记（可编译）"
+  },
+  "physics_course_tex": {
+    "file": "physics_course_tex.yaml",
+    "video_types": ["physics_course"],
+    "export_type": "tex",
+    "description": "物理课程 LaTeX 讲义（可编译）"
+  },
+  "politics_course_markdown": {
+    "file": "politics_course_markdown.yaml",
+    "video_types": ["politics_course"],
+    "export_type": "markdown",
+    "description": "政治课、思政课、理论课讲义"
+  },
+  "software_manual_docx": {
+    "file": "software_manual_docx.yaml",
+    "video_types": ["software_operation"],
+    "export_type": "markdown",
+    "description": "软件操作类图文手册（分步骤 + 截图 + 注意事项）"
+  }
+}
