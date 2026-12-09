@@ -129,6 +129,11 @@ class LLMClient:
         self.wire = detect_wire(config.base_url, config.model, config.wire)
         self.session_id = uuid.uuid4().hex
 
+    @property
+    def supports_lecture_images(self) -> bool:
+        return (self.provider == "opencode-go" and self.wire == "chat"
+                and self.cfg.model == "deepseek-v4.1-flash")
+
     # ------------------------------------------------------------ 底层请求
     def _headers(self) -> dict[str, str]:
         from .providers import headers_for  # noqa: PLC0415
@@ -144,7 +149,7 @@ class LLMClient:
         return base + path
 
     def _request(self, url: str, data: bytes, headers: dict[str, str], *,
-                 timeout: int | None = None, method: str = "POST", cancelled=None) -> dict:
+                 timeout: int | None = None, method: str = "POST", cancelled=None, stream=False) -> dict:
         last_error = ""
         for attempt in range(1, self.cfg.retries + 1):
             if cancelled is not None and cancelled():
@@ -154,9 +159,12 @@ class LLMClient:
             started = time.time()
             try:
                 with urllib.request.urlopen(req, timeout=timeout or self.cfg.timeout) as res:
-                    body = res.read().decode("utf-8", errors="replace")
+                    if stream and res.headers.get_content_type() == "text/event-stream":
+                        result = self._read_chat_stream(res, cancelled=cancelled)
+                    else:
+                        result = json.loads(res.read().decode("utf-8", errors="replace"))
                 self.usage.add(None, time.time() - started, count_call=False)
-                return json.loads(body)
+                return result
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:400] if exc.fp else ""
                 last_error = f"HTTP {exc.code} {detail}".strip()
@@ -170,16 +178,51 @@ class LLMClient:
                 raise LLMError(f"返回不是 JSON：{exc}") from exc
 
             if attempt < self.cfg.retries:
-                time.sleep(min(2 ** (attempt - 1), 6))
+                delay = min(2 ** (attempt - 1), 6)
+                while delay > 0:
+                    if cancelled is not None and cancelled():
+                        raise Cancelled("任务被取消")
+                    step = min(0.2, delay)
+                    time.sleep(step)
+                    delay -= step
 
         self.usage.failures += 1
         raise LLMError(f"{url} 调用失败：{last_error or '未知错误'}")
 
     def _post(self, path: str, payload: dict, *, timeout: int | None = None,
-              cancelled=None) -> dict:
+              cancelled=None, stream=False) -> dict:
+        headers = self._headers()
+        if stream:
+            headers["Accept"] = "text/event-stream"
         return self._request(self._join(path),
                              json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                             self._headers(), timeout=timeout, cancelled=cancelled)
+                             headers, timeout=timeout, cancelled=cancelled, stream=stream)
+
+    @staticmethod
+    def _read_chat_stream(response, *, cancelled=None) -> dict:
+        content = []
+        usage = {}
+        finish_reason = None
+        for line in response:
+            if cancelled is not None and cancelled():
+                raise Cancelled("任务被取消")
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            event = json.loads(data)
+            if event.get("error"):
+                raise LLMError("模型服务中止了生成")
+            usage = event.get("usage") or usage
+            for choice in event.get("choices") or []:
+                delta = (choice.get("delta") or {}).get("content")
+                if isinstance(delta, str):
+                    content.append(delta)
+                finish_reason = choice.get("finish_reason") or finish_reason
+        if finish_reason != "stop":
+            raise LLMError(f"模型未完整返回成品（{finish_reason or '流提前断开'}）")
+        return {"choices": [{"message": {"content": "".join(content)}}], "usage": usage}
 
     # ------------------------------------------------------------ 各协议形状
     def _record_usage(self, data: dict) -> None:
@@ -291,16 +334,19 @@ class LLMClient:
         if self.wire == "gemini":
             return self._chat_gemini(messages, limit, temp, cancelled=cancelled)
 
+        stream = self.provider == "opencode-go"
         payload: dict = {
             "model": self.cfg.model,
             "messages": messages,
             "temperature": temp,
             "max_tokens": limit,
-            "stream": False,
+            "stream": stream,
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        data = self._post("/chat/completions", payload, cancelled=cancelled)
+        if stream and self.cfg.retries == 1 and self.cfg.model.startswith("deepseek-"):
+            payload["reasoning_effort"] = "none"
+        data = self._post("/chat/completions", payload, cancelled=cancelled, stream=stream)
         self._record_usage(data)
         try:
             content = data["choices"][0]["message"]["content"]
@@ -308,10 +354,10 @@ class LLMClient:
             raise LLMError(f"返回结构异常：{json.dumps(data, ensure_ascii=False)[:300]}") from exc
         return content or ""
 
-    def chat_json(self, messages: list[dict], *, cancelled=None,
+    def chat_json(self, messages: list[dict], *, cancelled=None, max_tokens: int | None = None,
                   repair: bool = True) -> dict:
         """要求 JSON；解析失败时让模型自己修一次。"""
-        raw = self.chat(messages, json_mode=True, cancelled=cancelled)
+        raw = self.chat(messages, json_mode=True, cancelled=cancelled, max_tokens=max_tokens)
         try:
             return json.loads(_strip_json(raw))
         except json.JSONDecodeError:
@@ -321,7 +367,7 @@ class LLMClient:
                 {"role": "system", "content": "你只输出严格合法的 JSON，不要任何解释文字。"},
                 {"role": "user", "content": f"下面这段不是合法 JSON，请修正后原样输出 JSON：\n{raw[:4000]}"},
             ]
-            fixed = self.chat(fix, json_mode=True, temperature=0, cancelled=cancelled)
+            fixed = self.chat(fix, json_mode=True, temperature=0, cancelled=cancelled, max_tokens=max_tokens)
             try:
                 return json.loads(_strip_json(fixed))
             except json.JSONDecodeError as exc:

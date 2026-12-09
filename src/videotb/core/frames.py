@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -22,6 +24,8 @@ class FrameInfo:
     time_sec: float
     path: Path
     reason: str
+    time_source: str = "recorded"
+    precision_ms: int = 1
 
     def to_dict(self, root: Path) -> dict:
         return {
@@ -36,6 +40,11 @@ class FrameInfo:
 def frame_seconds(name: str) -> int:
     match = _FRAME_SEC_RE.search(name)
     return int(match.group(1)) if match else -1
+
+
+def frame_order(path: Path) -> tuple[int, int, str]:
+    counter = re.match(r"frame_(\d+)_", path.name)
+    return frame_seconds(path.name), int(counter[1]) if counter else 0, path.name
 
 
 def hhmmss(sec: float) -> str:
@@ -57,6 +66,7 @@ def extract_frames(
     limit_seconds: float = 0.0,
     report: ReportFn | None = None,
     cancelled=None,
+    scan: dict | None = None,
 ) -> list[FrameInfo]:
     """返回抽到的帧列表。参数含义见 config.Settings 同名项。"""
     if fixed_interval_sec <= 0:
@@ -83,6 +93,9 @@ def extract_frames(
     if fps <= 0:
         cap.release()
         raise PipelineError("读不到视频 FPS")
+    if total_frames <= 0:
+        cap.release()
+        raise PipelineError("读不到视频帧数（文件可能损坏或不支持）")
 
     effective_total = total_frames
     if limit_seconds and limit_seconds > 0:
@@ -149,7 +162,8 @@ def extract_frames(
             if not ok:
                 raise PipelineError(f"截图编码失败：{frame_path.name}")
             frame_path.write_bytes(buf.tobytes())
-            saved.append(FrameInfo(save_id, time_sec, frame_path, reason))
+            saved.append(FrameInfo(save_id, time_sec, frame_path, reason, "frame_rate",
+                                   max(1, math.ceil(1000 / fps))))
             last_saved_frame = frame_id
             save_id += 1
 
@@ -159,10 +173,24 @@ def extract_frames(
             report("frames", frac, f"{hhmmss(frame_id / fps)} / {hhmmss(effective_total / fps)} · 已存 {len(saved)} 张")
 
     cap.release()
+    if scan is not None:
+        from .evidence import milliseconds
+
+        scan["end_ms"] = milliseconds(frame_id / fps)
+    # 只有本轮成功完成才清理旧帧/旧 OCR 缓存；失败时保留上一版。
+    saved_names = {item.path.name for item in saved}
+    for old in frames_dir.glob("frame_*_*s.jpg"):
+        if old.name not in saved_names:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    shutil.rmtree(frames_dir / "_ocr", ignore_errors=True)
     if report:
         report("frames", 1.0, f"抽帧完成，共 {len(saved)} 张")
     return saved
 
 
 def frames_as_dict(frames: list[FrameInfo]) -> list[dict]:
-    return [{k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(f).items()} for f in frames]
+    return [{k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(f).items()
+             if k not in ("time_source", "precision_ms")} for f in frames]

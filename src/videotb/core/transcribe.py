@@ -211,6 +211,10 @@ def _run_once(cmd: list[str], out_dir: Path, total: float, txt_path: Path,
         while True:
             if cancelled is not None and cancelled():
                 proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
                 raise Cancelled("转写被取消")
             chunk = stream.read(1)
             if chunk == "":
@@ -307,6 +311,7 @@ def transcribe(
     model_dir: Path | None = None,
     report: ReportFn | None = None,
     cancelled=None,
+    evidence: dict | None = None,
 ) -> Path:
     """转写音频，返回生成的 txt 路径。输出 txt/srt/vtt/json/tsv 全部到 out_dir。"""
     audio_path = Path(audio_path)
@@ -331,6 +336,15 @@ def transcribe(
     all_local = find_local_models(target_dir, complete_only=False)
     broken = {k: v for k, v in all_local.items() if k not in local}
     txt_path = out_dir / f"{audio_path.stem}.txt"
+    suffixes = (".txt", ".srt", ".vtt", ".json", ".tsv")
+    old_mtimes = {}
+    for suffix in suffixes:
+        old = out_dir / f"{audio_path.stem}{suffix}"
+        if old.exists():
+            try:
+                old_mtimes[old] = old.stat().st_mtime
+            except OSError:
+                pass
 
     def build_cmd(name: str) -> list[str]:
         cmd = [
@@ -376,14 +390,34 @@ def transcribe(
             say(f"模型 {model_name} 没能下载，改用本机已有模型 {alt}")
             ensure_local_model(alt, target_dir, local)
             code, tail = _run_once(build_cmd(alt), out_dir, total, txt_path, report, cancelled)
-            if code == 0 or txt_path.exists():
+            if code == 0 and txt_path.exists() and txt_path.stat().st_size > 0:
                 model_name = alt
 
-    if code != 0 and not txt_path.exists():
+    if code != 0:
         raise PipelineError(_failure_hint(model_name, target_dir, tail, local, out_dir, broken))
-    if not txt_path.exists():
-        raise PipelineError(f"没找到转写输出：{txt_path}")
+    # 旧 txt 的 mtime 没变，说明本轮没有产出；保留旧版但明确失败。
+    old_txt_mtime = old_mtimes.get(txt_path)
+    if txt_path.exists() and old_txt_mtime is not None:
+        try:
+            if txt_path.stat().st_mtime <= old_txt_mtime:
+                raise PipelineError(f"本轮没有生成新的转写输出（保留旧版）：{txt_path}")
+        except OSError:
+            pass
+    if not txt_path.exists() or txt_path.stat().st_size == 0:
+        raise PipelineError(f"没找到本轮生成的非空转写输出：{txt_path}")
+
+    # 本轮成功后才清理未被覆盖的旧同名字幕，失败时上一版仍然保留。
+    for old, old_mtime in old_mtimes.items():
+        try:
+            if old != txt_path and old.exists() and old.stat().st_mtime <= old_mtime:
+                old.unlink()
+        except OSError:
+            pass
 
     if report:
         report("transcribe", 1.0, f"转写完成：{txt_path.name}")
+    if evidence is not None:
+        from .preprocess import asr_configuration
+
+        evidence.update(asr_configuration(model_name, dev, language, target_dir))
     return txt_path

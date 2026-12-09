@@ -13,16 +13,26 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
-from .config import WHISPER_MODELS, Settings, find_ffmpeg, load_settings, project_root, save_settings
+from .config import (WHISPER_MODELS, Settings, autotune, find_ffmpeg, load_settings,
+                     project_root, save_settings)
 from .core import PipelineError
-from .core.pipeline import ACTIONS, STAGE_LABELS, run as run_pipeline
+from .core.pipeline import ACTIONS, STAGE_LABELS, mark_status, run as run_pipeline, validate_report_config
+from .core.presets import PRESET_IDS, REPORT_EXPORTS, PresetError, normalize_audience
 from .core.templates import list_templates
 from .core.workspace import Workspace, discover, human_size
 
 REPORT_TEMPLATE_IDS = tuple(t["id"] for t in list_templates()) or ("detailed_lecture_notes",)
-REPORT_EXPORTS = ("auto", "markdown", "ipynb", "tex")
+
+
+def _print_config_error(exc: Exception) -> None:
+    print(f"[失败] {exc}")
+    if isinstance(exc, PresetError):
+        for item in exc.allowed:
+            formats = ["auto", *item["allowed_exports"]]
+            print(f"  {item['id']} 可用模板：{'、'.join(item['compatible_templates'])}；格式：{'、'.join(formats)}")
 
 
 def _utf8_stdout() -> None:
@@ -84,10 +94,16 @@ def _cmd_report(args) -> int:
     from .core.llm import LLMClient  # noqa: PLC0415
     from .core.report import generate_report  # noqa: PLC0415
 
-    settings = load_settings()
+    if args.retry_run and (
+            any(getattr(args, name) is not None for name in ("template", "engine", "export", "audience", "media"))
+            or args.no_pdf):
+        print("[失败] 重试沿用原预设、模板、证据和导出组合。要更改这些设置，请新建报告任务。")
+        return 1
+
     overrides = {
         key: value for key, value in {
-            "report_template": None if args.template == "auto" else args.template,
+            "report_template": args.template,
+            "audience_preset": args.audience,
             "report_engine": getattr(args, "engine", None),
             "report_mode": getattr(args, "mode", None),
             "report_profile": getattr(args, "profile", None),
@@ -127,16 +143,36 @@ def _cmd_report(args) -> int:
                 overrides["api_model"] = found["model"]
             if not getattr(args, "wire", None) and found.get("wire"):
                 overrides["api_wire"] = found["wire"]
-    merged = Settings.from_dict({**settings.to_dict(), **overrides})
-    if getattr(args, "online", False):
-        merged.report_offline = False
+    if args.online:
+        overrides["report_offline"] = False
+    try:
+        merged = Settings.from_dict({**load_settings().to_dict(), **overrides})
+        delivery_plan = () if args.retry_run else validate_report_config(merged, "report", pdf_explicit=args.no_pdf)
+    except PipelineError as exc:
+        _print_config_error(exc)
+        return 1
+    autotune(merged)
 
     ws = Workspace(Path(args.out).expanduser().resolve())
     if not ws.root.is_dir():
         print(f"工作区不存在：{ws.root}")
         return 1
+    merged.out = str(ws.root)
+    merged.video = ws.manifest().get("video", merged.video)
+    if args.retry_run:
+        from .core.delivery_publication import DeliveryConflict, retry_delivery, retry_record
+
+        try:
+            record = retry_record(ws.root, args.retry_run)
+            llm = None if merged.report_offline else LLMClient(merged.llm())
+            result = retry_delivery(ws, record, dict(llm=llm, report=_muted_progress()))["report"]
+        except (PipelineError, DeliveryConflict, FileNotFoundError) as exc:
+            _print_config_error(exc)
+            return 1
+        _print_deliveries(ws.root, result)
+        return 0 if result["validation"]["passed"] else 1
     if not ws.srt_files():
-        print(f"工作区 {ws.root.name} 里没有 .srt 字幕，报告需要时间轴来分段。")
+        print(f"工作区 {ws.root.name} 里没有带时间轴的字幕，报告需要时间轴来分段。")
         others = [d.root.name for d in discover(ws.root.parent)
                   if d.root.name != ws.root.name and d.srt_files()]
         if others:
@@ -190,27 +226,41 @@ def _cmd_report(args) -> int:
             scene_detect=merged.enable_scene_detect,
             limit_seconds=merged.limit_seconds,
             report=_muted_progress(),
+            delivery_plan=delivery_plan,
         )
     except PipelineError as exc:
+        mark_status(merged, "error", error=str(exc))
         print(f"\n[失败] {exc}")
         return 1
 
     print()
+    if delivery_plan:
+        _print_deliveries(ws.root, result)
+        if result.get("canceled"):
+            return 130
+        return 0 if result["validation"]["passed"] else 1
+    if result.get("engine") == "structured":
+        print(f"OK: {result['markdown']}\nOK: {result['json']}")
+        return 0
+
     route = result.get("route_result") or {}
-    print(f"OK: {result['target']}")
+    validation = result.get("validation") or {}
+    if validation.get("passed") is not False:
+        print(f"OK: {result['target']}")
     export_label = _export_label(result)
     print(f"    模板={result['template_id']}（{result['template_name']}）"
           f"  导出={export_label}  {result['chars']} 字"
           f"  档位={result.get('profile', '')}／{result.get('mode', '')}")
     print(f"    路由：{route.get('video_type', '')} / {route.get('main_topic', '')}"
           f"  confidence={route.get('confidence', 0)}")
-    print(f"OK: {result['raw']}")
+    if result.get("raw"):
+        print(f"OK: {result['raw']}")
     for item in result.get("artifacts") or []:
         if item.get("kind") in ("tex", "pdf", "ipynb", "project"):
             extra = f"（{len(item.get('files') or [])} 个文件）" if item.get("kind") == "project" else ""
             print(f"OK: {item['path']}{extra}")
-    print(f"OK: {result.get('report', '') or (result.get('validation') or {}).get('report', '')}")
-    validation = result.get("validation") or {}
+    if validation.get("report"):
+        print(f"OK: {validation['report']}")
     print(f"校验：{'通过' if validation.get('passed') else '未通过'}"
           f"（{len(validation.get('errors') or [])} 错误 / {len(validation.get('warnings') or [])} 提示）")
     for err in (validation.get("errors") or [])[:6]:
@@ -222,15 +272,33 @@ def _cmd_report(args) -> int:
     for warn in validation.get("warnings") or []:
         print(f"  ⚠ {warn}")
 
+    if validation.get("passed") is False:
+        reason = "；".join((validation.get("errors") or [])[:3])
+        mark_status(merged, "error", error=f"报告校验未通过：{reason}")
+        return 1
     return 0
 
 
 EXPORT_LABELS = {
     "markdown": "Markdown",
     "tex": "LaTeX/PDF",
+    "pdf": "PDF",
     "ipynb": "Notebook",
     "project": "工程树",
 }
+
+
+def _print_deliveries(root: Path, result: dict) -> None:
+    for item in result.get("deliveries", []):
+        print(f"  {item['audience_preset']}: {root / item['primary']}")
+        for artifact in item["artifacts"]:
+            if artifact["path"] != item["primary"] and artifact["kind"] != "figure":
+                print(f"    {root / artifact['path']}")
+        for warning in item["validation"]["warnings"]:
+            print(f"    提示：{warning}")
+    for item in result.get("delivery_attempts", []):
+        if item["status"] != "published":
+            print(f"  {item['audience_preset']} [{item['code']}] {item['error']}（run {item['run_id']}）")
 
 
 def _export_label(result: dict) -> str:
@@ -268,12 +336,15 @@ def _build_run_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--transcript", type=str, default=None, help="已有字幕 txt 路径")
     p.add_argument("--ffmpeg", type=str, default=None, help="ffmpeg 路径（默认自动探测）")
     # 报告 / 大模型
-    p.add_argument("--template", type=str, default=None, choices=REPORT_TEMPLATE_IDS,
-                   help="报告模板（templates/template_registry.json）")
+    p.add_argument("--template", type=str, default=None, choices=("auto",) + REPORT_TEMPLATE_IDS,
+                   help="报告模板 ID（用 templates 查看内置和自定义模板）")
     p.add_argument("--engine", type=str, default=None, choices=("doc", "structured"),
                    help="报告引擎：doc 整篇生成 / structured 分段拼装")
     p.add_argument("--export", type=str, default=None, choices=REPORT_EXPORTS,
                    help="报告导出格式")
+    p.add_argument("--audience", action="append", choices=("auto", *PRESET_IDS),
+                   help="受众预设，可重复指定；auto 清除本次选择")
+    p.add_argument("--no-pdf", action="store_true", help="本次不编译 PDF")
     p.add_argument("--api-base", type=str, default=None, help="OpenAI 兼容地址，如 https://api.deepseek.com/v1")
     p.add_argument("--api-key", type=str, default=None, help="API Key（也可用环境变量）")
     p.add_argument("--api-model", type=str, default=None, help="模型名")
@@ -329,6 +400,9 @@ def main(argv: list[str] | None = None) -> int:
                        help="paged=逐页写解说再装配（默认）；doc=一次写整篇")
     p_rep.add_argument("--export", default=None, choices=REPORT_EXPORTS,
                        help="导出格式：tex 会交付 LaTeX/PDF（md 作为源文件保留）")
+    p_rep.add_argument("--audience", action="append", choices=("auto", *PRESET_IDS),
+                       help="受众预设，可重复指定；auto 清除本次选择")
+    p_rep.add_argument("--retry-run", help="仅重试该失败场景，沿用当时的预设和证据")
     p_rep.add_argument("--wire", default=None, choices=("auto", "chat", "responses", "anthropic", "gemini"),
                        help="协议形状（参考 magpie）：auto 按 base_url 推断")
     p_rep.add_argument("--provider", default=None, help="服务 id（ollama/deepseek/anthropic/codex/opencode-go…）")
@@ -353,6 +427,11 @@ def main(argv: list[str] | None = None) -> int:
     p_tpl = sub.add_parser("templates", help="列出报告格式模板")
 
     args = parser.parse_args(argv)
+    if getattr(args, "audience", None) is not None:
+        try:
+            args.audience = normalize_audience(args.audience)
+        except PresetError as exc:
+            parser.error(str(exc))
     cmd = args.command or "serve"
 
     if cmd == "templates":
@@ -377,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         items = discover(root)
         if not items:
             print(f"没有找到工作区：{root}")
-            return 1
+            return 0
         print(f"{'目录':<28}{'帧':>5}{'产物':>10}  更新")
         for ws in items:
             info = ws.info()
@@ -390,14 +469,18 @@ def main(argv: list[str] | None = None) -> int:
         ws = Workspace(Path(args.out).resolve())
         srt = next(iter(ws.srt_files()), None)
         if srt is None:
-            print("工作区里没有 .srt 字幕")
+            print("工作区里没有带时间轴的字幕（.srt/.vtt/.json）")
             return 1
         result = build_rough(ws.root, srt, window_sec=args.window, video_url=args.url)
         print(f"OK: {result['rough']}\nOK: {result['slides']}")
         return 0
 
     # ---------------------------------------------------------- run
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except PipelineError as exc:
+        _print_config_error(exc)
+        return 1
     overrides: dict = {}
     for field, value in {
         "video": args.video or None,
@@ -421,8 +504,10 @@ def main(argv: list[str] | None = None) -> int:
         "transcript": args.transcript,
         "enable_scene_detect": False if args.disable_scene_detect else None,
         "report_template": args.template,
+        "audience_preset": args.audience,
         "report_engine": args.engine,
         "report_export": args.export,
+        "report_pdf": False if args.no_pdf else None,
         "api_base": args.api_base,
         "api_key": args.api_key,
         "api_model": args.api_model,
@@ -444,22 +529,50 @@ def main(argv: list[str] | None = None) -> int:
         overrides["video"] = ""
 
     merged = Settings.from_dict({**settings.to_dict(), **overrides})
-    save_settings(merged)
+    try:
+        delivery_plan = validate_report_config(merged, args.action, pdf_explicit=args.no_pdf)
+    except PipelineError as exc:
+        _print_config_error(exc)
+        return 1
+    saved = replace(merged, audience_preset=settings.audience_preset) if args.audience == [] else merged
+    save_settings(saved)
+    if args.action == "report" and not args.video:
+        workspace = Workspace(merged.out_dir())
+        merged.out = str(workspace.root)
+        merged.video = workspace.manifest().get("video", merged.video)
 
     ff = merged.ffmpeg_path()
     print(f"ffmpeg: {ff or '未找到（转写/抽音频阶段会失败）'}")
     print(f"输出目录: {merged.out_dir()}")
 
     try:
-        result = run_pipeline(merged, action=args.action, report=_muted_progress())
+        result = run_pipeline(merged, action=args.action, report=_muted_progress(), delivery_plan=delivery_plan)
     except PipelineError as exc:
+        mark_status(merged, "error", error=str(exc))
         print(f"\n[失败] {exc}")
         return 1
     except KeyboardInterrupt:
+        mark_status(merged, "canceled", error="用户中断")
         print("\n[中断]")
         return 130
 
     print()
+    if result.get("report_skipped"):
+        mark_status(merged, "error", error=f"报告阶段失败：{result['report_skipped']}")
+        print(f"报告阶段失败：{result['report_skipped']}；转写/截图产物保留，退出码 2。")
+        return 2
+    report_result = result.get("report") or {}
+    if delivery_plan:
+        _print_deliveries(merged.out_dir(), report_result)
+        if report_result.get("canceled"):
+            return 130
+    report_validation = report_result.get("validation") or {}
+    if report_validation.get("passed") is False:
+        reason = "；".join((report_validation.get("errors") or [])[:3])
+        mark_status(merged, "error", error=f"报告校验未通过：{reason}")
+        code = 2 if delivery_plan and args.action == "full" else 1
+        print(f"报告校验未通过：{reason}；证据已发布，退出码 {code}。")
+        return code
     print(f"完成：{result['name']}  ·  {result['frames']} 张截图  ·  用时 {result['elapsed']}s")
     for name in result["markdown"]:
         print(f"  Markdown: {(Path(result['path']) / name).name}")

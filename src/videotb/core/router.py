@@ -19,22 +19,21 @@ from .templates import DEFAULT_TEMPLATE, registry, template_for_video_type
 
 VIDEO_TYPES = ("code", "theory", "software_operation", "paper_explanation",
                "math_derivation", "math_course", "physics_course", "politics_course",
-               "detailed_lecture", "project_building", "other")
+               "detailed_lecture", "formula_course", "project_building", "other")
 EXPORT_TYPES = ("markdown", "ipynb", "tex", "langchain_project", "langgraph_project")
 
 ROUTE_PROMPT = """你是教学视频的内容分类器。请阅读素材摘要，判断这段视频属于哪一类，
 并选择最合适的输出模板。只输出 JSON，不要输出任何解释。
 
-可选 video_type：code / theory / software_operation / paper_explanation / math_derivation / project_building / other
+可选 video_type：code / theory / software_operation / paper_explanation / math_derivation / math_course / physics_course / politics_course / detailed_lecture / formula_course / project_building / other
 可选 export_type：{exports}
 可选 template_id 及其用途：
 {templates}
 
 判断要点：
-1. 默认产物是 lecture_document（讲解文档）：按知识模块分章重排，
-   适合课堂讲解、公式推导、理论课、论文讲解、软件演示等绝大多数教学视频；
+1. 理论课、论文讲解选 markdown_lesson，完整课堂笔记选 detailed_lecture_notes，政治课选 politics_course_markdown；
 2. 讲代码、跑脚本、看终端、从零搭工程 → code 或 project_building + code_ipynb；
-3. 用户明确要「可编译的 LaTeX 讲义」时才选 math_derivation_tex / math_course_tex / physics_course_tex；
+3. 数学推导、数学课程、物理课程分别选 math_derivation_tex / math_course_tex / physics_course_tex；
 4. 讲软件操作、安装配置步骤 → software_manual_docx（输出图文操作手册 Markdown）；
 5. 如果用户指定了导出格式，recommended_export_type 必须尊重用户指定。
 
@@ -54,6 +53,7 @@ ROUTE_PROMPT = """你是教学视频的内容分类器。请阅读素材摘要�
 
 素材摘要：
 {summary}
+用户指定导出格式：{export}
 """
 
 
@@ -75,7 +75,8 @@ def _flatten(index: dict, limit: int = 4000) -> str:
 def _templates_brief() -> str:
     lines = []
     for tid, meta in registry().items():
-        lines.append(f"- {tid}：{meta.get('description', '')}（导出 {meta.get('export_type', 'markdown')}）")
+        if not meta.get("custom"):
+            lines.append(f"- {tid}：{meta.get('description', '')}（导出 {meta.get('export_type', 'markdown')}）")
     return "\n".join(lines)
 
 
@@ -108,8 +109,7 @@ def heuristic_route(index: dict, export: str = "auto") -> dict:
     }.get(video_type)
     if not template_id:
         # 讲解类视频统一出「讲解文档」（分章讲解稿）
-        template_id = ("lecture_document" if "lecture_document" in registry()
-                       else template_for_video_type(video_type) or DEFAULT_TEMPLATE)
+        template_id = template_for_video_type(video_type) or DEFAULT_TEMPLATE
 
     return {
         "video_type": video_type,
@@ -135,6 +135,7 @@ def route(
     export: str = "auto",
     template_id: str | None = None,
     report=None,
+    cancelled=None,
 ) -> dict:
     """返回并规范化路由结果。"""
     result: dict = {}
@@ -145,9 +146,11 @@ def route(
             exports=", ".join(EXPORT_TYPES),
             templates=_templates_brief(),
             summary=_flatten(index),
+            export=export,
         )}]
         try:
-            result = llm.chat_json(messages)
+            result = (llm.chat_json(messages) if cancelled is None
+                      else llm.chat_json(messages, cancelled=cancelled))
         except LLMError as exc:
             result = {}
             if report:
@@ -175,11 +178,23 @@ def normalise(result: dict, *, export: str = "auto", template_id: str | None = N
         recommended = "markdown"
     out["recommended_export_type"] = recommended
 
-    tid = template_id or str(out.get("template_id") or "")
-    if tid not in reg:
+    tid = (template_id if template_id not in (None, "", "auto")
+           else str(out.get("template_id") or ""))
+    if tid not in reg or (reg[tid].get("custom") and tid != template_id):
         tid = template_for_video_type(video_type)
     if tid not in reg:
         tid = DEFAULT_TEMPLATE
+    if template_id in (None, "", "auto") and export not in ("", "auto"):
+        if export in ("langchain_project", "langgraph_project"):
+            tid = export
+        elif export == "ipynb":
+            tid = "code_ipynb"
+        elif export == "tex":
+            tid = ("physics_course_tex" if video_type == "physics_course" else
+                   "math_derivation_tex" if video_type in ("math_derivation", "formula_course")
+                   else "math_course_tex")
+        elif export == "markdown" and reg[tid].get("export_type") != "markdown":
+            tid = "math_course_markdown" if video_type in ("math_course", "math_derivation", "formula_course") else "markdown_lesson"
     out["template_id"] = tid
 
     meta = reg.get(tid, {})
@@ -189,8 +204,8 @@ def normalise(result: dict, *, export: str = "auto", template_id: str | None = N
     out.setdefault("main_topic", (index or {}).get("title", ""))
     out.setdefault("sub_topic", "")
     out["need_images"] = bool(out.get("need_images", True))
-    out["need_code_cells"] = bool(out.get("need_code_cells", recommended == "ipynb"))
-    out["need_project_structure"] = bool(out.get("need_project_structure", False))
+    out["need_code_cells"] = meta.get("export_type") == "ipynb"
+    out["need_project_structure"] = meta.get("export_type") in ("langchain_project", "langgraph_project")
     try:
         out["confidence"] = float(out.get("confidence") or 0.0)
     except (TypeError, ValueError):

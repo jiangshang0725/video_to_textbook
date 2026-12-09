@@ -219,6 +219,25 @@ a:hover { text-decoration: underline; }
 .btn-danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
 .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: var(--radius-xs); }
 
+.template-dialog {
+  width: min(680px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.template-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.template-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 36px); }
+.template-dialog h2 { margin: 0; flex: 1; font-size: 16px; }
+.template-fields { padding: 14px 16px; overflow: auto; display: grid; gap: 10px; }
+.template-fields p { margin: 0; }
+.template-fields p:empty { display: none; }
+.modal-foot.template-actions { justify-content: flex-end; gap: 8px; }
+.template-actions [hidden] { display: none; }
+.template-error { color: var(--err); }
+
 .icon-btn {
   appearance: none; border: 1px solid transparent; background: transparent;
   color: var(--muted); width: 28px; height: 28px; border-radius: 8px;

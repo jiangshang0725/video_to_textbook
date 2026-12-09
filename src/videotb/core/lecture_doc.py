@@ -549,7 +549,7 @@ def _ask(llm, system: str, prompt: str, *, max_tokens: int, temperature: float,
     return ""
 
 
-def _map_section(info: dict, chapters: list[dict], llm) -> str:
+def _map_section(info: dict, chapters: list[dict], llm, *, cancelled=None) -> str:
     """「学习地图」：模型写；没模型就按章节计划列一份。"""
     fallback = _map_fallback(chapters)
     if llm is None:
@@ -563,7 +563,7 @@ def _map_section(info: dict, chapters: list[dict], llm) -> str:
     try:
         raw = _ask(llm, MAP_SYSTEM, MAP_PROMPT.format(
             section=SEC_MAP, info=info["text"], plan="\n".join(plan_lines)),
-            max_tokens=700, temperature=0.3)
+            max_tokens=700, temperature=0.3, cancelled=cancelled)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001
@@ -588,14 +588,14 @@ def _map_fallback(chapters: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _quick_section(chapters: list[dict], llm) -> str:
+def _quick_section(chapters: list[dict], llm, *, cancelled=None) -> str:
     fallback = _quick_fallback(chapters)
     if llm is None:
         return fallback
     try:
         raw = _ask(llm, QUICK_SYSTEM, QUICK_PROMPT.format(
             section=SEC_QUICK, body=_body_digest(chapters, 800)),
-            max_tokens=1200, temperature=0.25)
+            max_tokens=1200, temperature=0.25, cancelled=cancelled)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001
@@ -638,7 +638,7 @@ def _split_tables(text: str) -> tuple[str, str]:
     return glossary, errata
 
 
-def _errata_section(segments: list[dict], chapters: list[dict], llm) -> tuple[str, str]:
+def _errata_section(segments: list[dict], chapters: list[dict], llm, *, cancelled=None) -> tuple[str, str]:
     """返回 (术语表, 术语勘误表)；拿不到表就返回空对，上层整节省略。"""
     if llm is None:
         return "", ""
@@ -653,7 +653,7 @@ def _errata_section(segments: list[dict], chapters: list[dict], llm) -> tuple[st
     for _attempt in (1, 2):
         try:
             raw = _ask(llm, ERRATA_SYSTEM, prompt, max_tokens=1100,
-                       temperature=0.2)
+                       temperature=0.2, cancelled=cancelled)
         except Cancelled:
             raise
         except Exception:  # noqa: BLE001
@@ -664,7 +664,7 @@ def _errata_section(segments: list[dict], chapters: list[dict], llm) -> tuple[st
     return "", ""
 
 
-def _glossary_from_model(chapters: list[dict], llm) -> str:
+def _glossary_from_model(chapters: list[dict], llm, *, cancelled=None) -> str:
     """术语表单独兜底：正文里一定有术语，模型一次不给就再要一次（只要表格）。"""
     if llm is None:
         return ""
@@ -674,7 +674,7 @@ def _glossary_from_model(chapters: list[dict], llm) -> str:
               + _body_digest(chapters, 800))
     try:
         raw = _ask(llm, "你是教材编辑，只做抽取，不新增概念。", prompt,
-                   max_tokens=900, temperature=0.2)
+                   max_tokens=900, temperature=0.2, cancelled=cancelled)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001
@@ -683,14 +683,14 @@ def _glossary_from_model(chapters: list[dict], llm) -> str:
     return text if "|" in text else ""
 
 
-def _quiz_section(chapters: list[dict], llm, count: int = 8) -> str:
+def _quiz_section(chapters: list[dict], llm, count: int = 8, *, cancelled=None) -> str:
     fallback = _quiz_fallback(chapters)
     if llm is None:
         return fallback
     try:
         raw = _ask(llm, QUIZ_SYSTEM, QUIZ_PROMPT.format(
             count=max(4, min(12, count)), body=_body_digest(chapters, 700)),
-            max_tokens=1400, temperature=0.35)
+            max_tokens=1400, temperature=0.35, cancelled=cancelled)
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001
@@ -840,15 +840,18 @@ def build(index: dict, route_result: dict, llm, *, workers: int = 2,
     model_name = getattr(getattr(llm, "cfg", None), "model", "") or ""
     info = _info_block(index, segments, export_label=export_label,
                        now=now, model=model_name)
-    map_text = _map_section(info, chapters, llm) if overview_call else _map_fallback(chapters)
-    quick_text = _quick_section(chapters, llm) if overview_call else _quick_fallback(chapters)
+    map_text = (_map_section(info, chapters, llm, cancelled=cancelled)
+                if overview_call else _map_fallback(chapters))
+    quick_text = (_quick_section(chapters, llm, cancelled=cancelled)
+                  if overview_call else _quick_fallback(chapters))
     if overview_call:
-        glossary_text, errata_text = _errata_section(segments, chapters, llm)
+        glossary_text, errata_text = _errata_section(segments, chapters, llm, cancelled=cancelled)
         if not glossary_text:
-            glossary_text = _glossary_from_model(chapters, llm)
+            glossary_text = _glossary_from_model(chapters, llm, cancelled=cancelled)
     else:
         glossary_text, errata_text = "", ""
-    quiz_text = _quiz_section(chapters, llm) if overview_call else _quiz_fallback(chapters)
+    quiz_text = (_quiz_section(chapters, llm, cancelled=cancelled)
+                 if overview_call else _quiz_fallback(chapters))
 
     # ⑤ 装配：只排真有内容的小节（空节不占编号）
     blocks: list[tuple[str, str]] = [(SEC_MAP, map_text)]

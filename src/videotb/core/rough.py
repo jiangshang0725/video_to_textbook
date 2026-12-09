@@ -10,14 +10,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 from . import PipelineError, ReportFn
 from .frames import frame_seconds, hhmmss
 
-_SRT_RE = re.compile(
-    r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)"
+_TIME_LINE_RE = re.compile(
+    r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[,.](\d{2,3})\s*-->\s*"
+    r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[,.](\d{2,3})"
+)
+_RAW_TIME_LINE_RE = re.compile(
+    r"(?:(\d+):)?(\d{2}):(\d{2})[,.](\d+)[ \t]+-->[ \t]+"
+    r"(?:(\d+):)?(\d{2}):(\d{2})[,.](\d+)(?:[ \t]+[^\r\n]+)?"
 )
 
 PROMPT_WINDOW = """下面是一段技术视频的机器转写逐字稿，已按 {window} 秒窗口切分，并在每个窗口后附上该时段的视频截图引用。请把它改写成一篇中文图文教程。
@@ -44,27 +50,137 @@ PROMPT_SLIDE = """下面是一份按幻灯片逐页整理的素材：每一节�
 # ------------------------------------------------------------------ SRT
 
 
+def _seconds(hours: str | None, minutes: str, seconds: str, fraction: str) -> float:
+    frac = fraction[:3] if len(fraction) >= 3 else fraction + "0" * (3 - len(fraction))
+    return (int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+            + int(frac or 0) / 1000)
+
+
+def _parse_json_transcript(path: Path) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    segments = data.get("segments") if isinstance(data, dict) else data
+    if not isinstance(segments, list):
+        return []
+    items: list[dict] = []
+    for segment in segments:
+        if not isinstance(segment, dict) or segment.get("text") is None:
+            continue
+        try:
+            start, end = float(segment.get("start", 0)), float(segment.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        text = str(segment.get("text") or "").strip()
+        if text:
+            items.append({"start": start, "end": max(start, end), "text": text})
+    return items
+
+
 def parse_srt(path: Path) -> list[dict]:
-    """解析 srt。时间统一成秒，返回 [{start, end, text}]。"""
-    raw = Path(path).read_text(encoding="utf-8", errors="ignore").strip()
+    """解析 SRT / WebVTT / Whisper JSON，统一返回 [{start, end, text}] 秒。"""
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        return _parse_json_transcript(path)
+    raw = path.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff").strip()
+    if raw.upper().startswith("WEBVTT"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else ""
     items: list[dict] = []
     for block in re.split(r"\r?\n\r?\n+", raw):
         lines = [ln for ln in block.splitlines() if ln.strip()]
-        if len(lines) < 3:
+        if len(lines) < 2:
             continue
         time_line = next((ln for ln in lines if "-->" in ln), None)
         if not time_line:
             continue
-        match = _SRT_RE.search(time_line)
+        match = _TIME_LINE_RE.search(time_line)
         if not match:
             continue
-        h, m, s, ms, h2, m2, s2, ms2 = (int(x) for x in match.groups())
-        start = h * 3600 + m * 60 + s + ms / 1000
-        end = h2 * 3600 + m2 * 60 + s2 + ms2 / 1000
+        h, m, s, ms, h2, m2, s2, ms2 = match.groups()
+        start = _seconds(h, m, s, ms)
+        end = _seconds(h2, m2, s2, ms2)
         text = " ".join(lines[lines.index(time_line) + 1:]).strip()
         if text:
-            items.append({"start": start, "end": end, "text": text})
+            items.append({"start": start, "end": max(start, end), "text": text})
     return items
+
+
+def read_raw_cues(path: Path, *, whisper: bool = False) -> list[dict]:
+    """Read source-order cues without applying the compatibility text cleanup."""
+    from .evidence import read_json, milliseconds
+
+    def cue(start, end, precision, text, confidence=None):
+        # 外部字幕/Whisper 末段常见零长、倒序或略越界；不要因为一条坏 cue
+        # 让整份素材无法生成。保留原文，夹到至少 1ms 的正区间。
+        if not isinstance(text, str):
+            text = "" if text is None else str(text)
+        start = max(0, int(start))
+        end = max(start + 1, int(end))
+        return dict(start_ms=start, end_ms=end, precision_ms=precision, asr_raw=text,
+                    suspected_noise=is_suspicious(text), confidence=confidence)
+
+    def timestamp(h, m, s, fraction):
+        if int(s) >= 60 or (h and int(m) >= 60):
+            raise ValueError("invalid clock components")
+        seconds = int(h or 0) * 3600 + int(m) * 60 + int(s)
+        return seconds * 1000 + milliseconds("0." + fraction)
+
+    location = 0
+    try:
+        if path.suffix.lower() == ".json":
+            values = read_json(path, bom=True)["segments"]
+            if not isinstance(values, list):
+                raise ValueError("segments must be an array")
+            out = []
+            from decimal import Decimal
+            for ordinal, row in enumerate(values, 1):
+                location = ordinal
+                start, end = row["start"], row["end"]
+                if type(start) not in (int, Decimal) or type(end) not in (int, Decimal):
+                    raise ValueError("expected numeric start and end")
+                precision = 20 if whisper else max(
+                    1, *(10 ** max(0, 3 + Decimal(n).as_tuple().exponent) for n in (start, end))
+                )
+                confidence = {key: row[key] for key in
+                              ("avg_logprob", "no_speech_prob", "compression_ratio")
+                              if row.get(key) is not None}
+                out.append(cue(milliseconds(start), milliseconds(end), precision,
+                               row["text"], confidence or None))
+            return out
+
+        raw = path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        blocks = re.split(r"\n{2,}", raw.strip("\n"))
+        vtt = path.suffix.lower() == ".vtt"
+        if vtt:
+            if not blocks or not re.fullmatch(r"WEBVTT(?:[ \t].*)?", blocks[0].split("\n")[0]):
+                raise ValueError("missing WEBVTT header")
+            if "-->" in blocks[0]:
+                raise ValueError("missing separator after WEBVTT header")
+            blocks = blocks[1:]
+        out = []
+        for ordinal, block in enumerate(blocks, 1):
+            location = ordinal
+            if not block:
+                continue
+            lines = block.split("\n")
+            if vtt and (lines[0] in ("NOTE", "STYLE", "REGION") or lines[0].startswith(("NOTE ", "NOTE\t"))):
+                continue
+            if not vtt and "-->" not in lines[0] and not lines[0].strip().isdigit():
+                continue
+            time_index = 0 if "-->" in lines[0] else 1
+            if time_index >= len(lines):
+                continue
+            match = _RAW_TIME_LINE_RE.fullmatch(lines[time_index].strip())
+            if match is None:
+                continue
+            start, end = match.groups()[:4], match.groups()[4:]
+            precision = 10 ** max(0, 3 - min(len(start[3]), len(end[3])))
+            out.append(cue(timestamp(*start), timestamp(*end), precision,
+                           "\n".join(lines[time_index + 1:])))
+        return out
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise PipelineError(f"字幕 {path.name} 记录 {location} 无法读取：{exc}") from exc
 
 
 def is_suspicious(text: str) -> bool:

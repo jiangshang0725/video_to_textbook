@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,9 +31,39 @@ RAW_FILE = "_raw_generation.txt"
 TARGET_FILES = {"markdown": "lesson.md", "tex": "lesson.tex",
                 "ipynb": "lesson.ipynb", "project": "lesson.md"}
 PROJECT_DIR = "generated_project"
+DETAILED_TEMPLATE_ID = "detailed_lecture_notes"
+SIGNED_SCALE_CUE = re.compile(
+    r"(?:比如|例如)\s*[复附付]\s*(?P<magnitude>\d+(?:\.\d+)?)\s*[，,。\s]+"
+    r".{0,28}?(?:反转方向|方向反转|方向反向).{0,24}?再按\s*(?P=magnitude)\s*倍", re.S
+)
 
 # 分章讲解型模板：产出走 lecture_doc 的装配器（不是逐页流水账）
 LECTURE_TEMPLATE_ID = "lecture_document"
+
+
+MANAGED_OUTPUTS = ("lesson.md", "lesson.tex", "lesson.pdf", "lesson.ipynb",
+                   "_raw_generation.txt", "validation_report.json")
+
+
+def prune_target_dir(out_dir: Path, keep: set[Path]) -> None:
+    """成功后删除本轮没有重新生成的受管旧产物。"""
+    out_dir = Path(out_dir)
+    keep = {Path(p).resolve() for p in keep}
+
+    def is_kept(path: Path) -> bool:
+        path = path.resolve()
+        return any(path == k or k in path.parents or path in k.parents for k in keep)
+
+    for name in MANAGED_OUTPUTS:
+        path = out_dir / name
+        if path.exists() and not is_kept(path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    project = out_dir / PROJECT_DIR
+    if project.is_dir() and not is_kept(project):
+        shutil.rmtree(project, ignore_errors=True)
 
 
 def target_dir(root: Path) -> Path:
@@ -55,6 +86,8 @@ def compact_index(index: dict, *, max_segments: int = 30,
     for seg in used:
         text = str(seg.get("text") or "").strip()
         clipped = text[:max_chars_per_segment]
+        if len(clipped) < len(text):
+            warnings.append(f"第 {seg.get('segment_id')} 段字幕过长，仅使用前 {len(clipped)} 字")
         image = seg.get("image") or ""
         compact_segments.append({
             "page": seg.get("segment_id"),
@@ -81,6 +114,50 @@ def compact_index(index: dict, *, max_segments: int = 30,
     return compact, warnings
 
 
+def narration_index(index: dict, *, max_chars: int) -> dict:
+    segments = index.get("segments") or []
+    if not segments:
+        return index
+    windows: list[list[dict]] = []
+    group: list[dict] = []
+    char_count = 0
+    for segment in segments:
+        length = len(segment.get("text") or "")
+        if group and (segment["end"] - group[0]["start"] > 120 or char_count + length + 2 > max_chars):
+            windows.append(group)
+            group = []
+            char_count = 0
+        char_count += length + (2 if group else 0)
+        group.append(segment)
+    windows.append(group)
+
+    speech = "\n\n".join(segment.get("text") or "" for segment in segments)
+    verified_magnitudes = {match.group("magnitude") for match in SIGNED_SCALE_CUE.finditer(speech)}
+    replacements = {magnitude: re.compile(r"(比如|例如|或|乘以)\s*[复附付]\s*"
+                                           rf"{re.escape(magnitude)}(?![\d.])")
+                    for magnitude in sorted(verified_magnitudes)}
+    combined = []
+    for number, group in enumerate(windows, start=1):
+        first, last = group[0], group[-1]
+        start, end = first["start"], last["end"]
+        midpoint = (start + end) / 2
+        illustrated = [segment for segment in group if segment.get("image")
+                       and start <= _seconds(segment.get("image_time") or segment["start_text"]) < end]
+        representative = min(illustrated, key=lambda segment: abs(
+            _seconds(segment.get("image_time") or segment["start_text"]) - midpoint), default=first)
+        text = "\n\n".join(segment.get("text") or "" for segment in group).strip()
+        for magnitude, pattern in replacements.items():
+            text = re.sub(rf"(?:复数|附属|付数)(?=[\s，,。]*(?:比如|例如)\s*[复附付]\s*"
+                          rf"{re.escape(magnitude)}(?![\d.]))", "负数", text)
+            text = pattern.sub(lambda match: f"{match.group(1)}负{magnitude}", text)
+        combined.append({**representative, "segment_id": number,
+                         "start": start, "start_text": first["start_text"],
+                         "end": end, "end_text": last["end_text"],
+                         "image": representative.get("image", "") if illustrated else "",
+                         "text": text})
+    return {**index, "segments": combined, "segment_count": len(combined), "segmentation": "narration"}
+
+
 # ---------------------------------------------------------------- 提示词
 
 
@@ -92,6 +169,67 @@ def build_messages(template: Template, route_result: dict, index: dict,
     materials_text = json.dumps(compact, ensure_ascii=False, indent=1)
     messages = template.render(compact_route(route_result), materials_text)
     return messages, warnings, materials_text
+
+
+def _narration_evidence(segment: dict, title: str, llm: LLMClient, *, max_tokens: int, cancelled=None) -> str:
+    messages = [
+        {"role": "system", "content": "你是教材的例题校对员。你的交付物是一张有证据的数值与步骤清单。"},
+        {"role": "user", "content": (
+            "校对这一小段字幕。最多提取三个不同的算例、公式演示或操作步骤，每条写完整输入、过程和输出。"
+            "同一例子只写一次。如果只有概念讲解，写“无独立算例”。检查以下常见问题：\n"
+            "1. 字幕断在数字中间时，把前后短句拼起来。用阿拉伯数字写出完整坐标或参数，"
+            "并用随后描述的移动、运算或结果交叉检查。\n"
+            "2. 用动作验证符号：在实数数轴上，向左或向下的位移用负数表示；"
+            "实向量缩放后方向反转时，系数是负数。字幕同音的“复”“腹”“幅”要根据数值和动作核对。"
+            "有证据时直接写出带负号的数值。\n"
+            "3. 少一个输入或结果也要说明缺哪一项。只写可从素材核实的算例，不自行添加数字。\n\n"
+            f"课程：{title}\n本段时间：{segment['time']}\n字幕：\n{segment['speech']}\n"
+            f"画面文字：{segment['screen_text']}"
+        )},
+    ]
+    return llm.chat(messages, max_tokens=min(max_tokens, 380), temperature=0.0, cancelled=cancelled).strip()
+
+
+def _audit_narration_examples(text: str, materials: str, llm: LLMClient, *, max_tokens: int,
+                              cancelled=None) -> tuple[str, int]:
+    lines = text.splitlines()
+    candidates = {number: line for number, line in enumerate(lines)
+                  if not line.lstrip().startswith(("#", "![")) and re.search(r"\d", line)
+                  and re.search(r"例|算|乘|坐标|参数|方程|代入|结果|得到", line)}
+    if not candidates:
+        return text, 0
+    messages = [
+        {"role": "system", "content": "你是教材事实校对员。只根据视频素材修订稿件里有问题的数值例子。"},
+        {"role": "user", "content": (
+            "找出数字、坐标或计算结果虽看似合理、却没有出现在视频素材中的例子。"
+            "把完整例子与对应素材核对。不同例子的输入不能混用。视频只说对某向量或量执行操作时，"
+            "用一般变量和符号表达其结果，删除稿件自行补的具体输入与输出。"
+            "确认由素材支持的例子原样保留，尤其是可以从连续短字幕逐步复原的算式。"
+            "只输出 JSON 对象，格式为 {\"edits\": [{\"line\": 行号, \"replacement\": \"替换后的完整单行\"}]}。"
+            "没有错误时输出空数组。保留 Markdown 的列表标记。不要变动标题和时间戳。\n\n"
+            f"原素材：\n{materials}\n\n待核对稿件行：\n{json.dumps(candidates, ensure_ascii=False)}"
+        )},
+    ]
+    raw = llm.chat(messages, json_mode=True, temperature=0.0,
+                   max_tokens=min(max_tokens, 1200), cancelled=cancelled)
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise LLMError("数值例题复核未返回有效 JSON") from exc
+    if not isinstance(result, dict) or not isinstance(result.get("edits"), list):
+        raise LLMError("数值例题复核缺少修订清单")
+    applied = set()
+    for edit in result["edits"]:
+        if not isinstance(edit, dict) or type(edit.get("line")) is not int:
+            continue
+        number = edit["line"]
+        replacement = edit.get("replacement")
+        if (number in candidates and number not in applied and isinstance(replacement, str)
+                and replacement.strip() and len(replacement.splitlines()) == 1
+                and not replacement.lstrip().startswith(("#", "![")) and replacement != lines[number]):
+            lines[number] = replacement
+            applied.add(number)
+    return ("\n".join(lines) if applied else text), len(applied)
 
 
 # ---------------------------------------------------------------- 导出转换
@@ -125,7 +263,7 @@ def to_notebook(text: str) -> dict:
                 cells.append(_markdown_cell(before))
             lang = (match.group(1) or "").lower()
             body = match.group(2).rstrip("\n")
-            if lang in ("python", "py", "python3", "ipython", "bash", "shell", ""):
+            if lang in ("python", "py", "python3", "ipython", ""):
                 cells.append(_code_cell(body))
             else:
                 cells.append(_markdown_cell(f"```{lang}\n{body}\n```"))
@@ -189,28 +327,42 @@ def md_to_notebook(markdown: str) -> dict:
     }
 
 
-def write_notebook(md_text: str, out_dir: Path) -> dict:
+def write_notebook(md_text: str, out_dir: Path, *, native: bool = False) -> dict:
     """把最终 Markdown 落成 ``lesson.ipynb``，返回 artifact 描述。"""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "lesson.ipynb"
-    notebook = md_to_notebook(md_text)
+    notebook = _as_notebook(md_text) if native else md_to_notebook(md_text)
     path.write_text(json.dumps(notebook, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"kind": "ipynb", "path": str(path), "cells": len(notebook["cells"])}
 
 
 
+def normalize_image_paths(text: str) -> str:
+    return re.sub(r"(!\[[^\]]*\]\()(?:(?:\./)?frames/)", r"\1../frames/", text)
+
+
 def clean_markdown(text: str) -> str:
     """去掉模型爱加的客套开场与整体包围的代码围栏。"""
     text = (text or "").strip()
-    text = re.sub(r"^```(?:markdown|md)\s*\n", "", text)
-    text = re.sub(r"\n```\s*$", "", text)
+    wrapper = re.fullmatch(r"```(?:markdown|md)\s*\n([\s\S]*)\n```", text)
+    if wrapper:
+        text = wrapper.group(1)
     lines = text.split("\n")
-    while lines and re.match(r"^(好的|当然|以下是|下面是|这是|根据你|Sure|Here)", lines[0].strip()):
+    # 只去掉明显的短客套句；不要误删正文里合法的「以下是……」标题。
+    while lines:
+        first = lines[0].strip()
+        if (not re.match(r"^(好的|当然|Sure|Here)[，,。！!：:]?$", first)
+                and not (len(first) <= 80 and re.match(
+                    r"^(以下是|下面是|这是|根据你|(好的|当然)[，,：:]\s*(以下是|下面是|这是))", first))):
+            break
+        next_nonempty = next((line.strip() for line in lines[1:] if line.strip()), "")
+        if next_nonempty and not next_nonempty.startswith("#"):
+            break
         lines.pop(0)
     while lines and not lines[0].strip():
         lines.pop(0)
-    return "\n".join(lines).strip()
+    return normalize_image_paths("\n".join(lines).strip())
 
 
 # ---------------------------------------------------------------- 主流程
@@ -234,6 +386,7 @@ def generate(
     max_tokens: int = 6000,
     pdf: bool = True,
     export_pref: str = "",
+    defer_derivatives: bool = False,
     report: ReportFn | None = None,
     cancelled=None,
 ) -> dict:
@@ -246,6 +399,7 @@ def generate(
     """
     out_dir = target_dir(root)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 先不删除旧产物：本轮成功后才清理未再生成的旧文件，失败时可保留上一版。
     # 落盘形态由模板声明决定（tex / ipynb / markdown / project），路由结果只做展示
     export_type = template.canonical_export
     if export_type not in TARGET_FILES:
@@ -281,12 +435,13 @@ def generate(
             workers=workers, page_tokens=page_tokens, temperature=temperature,
             thinking_off=thinking_off, overview_call=overview_call,
             export_label=_export_label(want_tex, pdf, want_ipynb),
-            now=stamp(), progress=say, cancelled=cancelled)
+            now=index.get("generated_at") or stamp(), progress=say, cancelled=cancelled)
         raw_path.write_text(text, encoding="utf-8")
         say(0.86, f"装配完成：{assembled_meta.get('chapters', 0)} 章 / {len(text)} 字"
                   f" → {TARGET_FILES[export_type]}")
     elif llm is None:
         text, warnings = offline_document(index, template, route_result)
+        raw_path.write_text(text, encoding="utf-8")
         say(0.85, "本地规则整理完成（未调用大模型）")
     elif mode == "paged" and export_type == "markdown":
         say(0.40, f"分页生成：{index.get('segment_count', 0)} 页，模板 {template.template_id}")
@@ -298,9 +453,28 @@ def generate(
         raw_path.write_text(text, encoding="utf-8")
         say(0.86, f"装配完成：{len(text)} 字 → {TARGET_FILES[export_type]}")
     else:
-        messages, warnings, _materials = build_messages(
+        messages, warnings, materials = build_messages(
             template, route_result, index,
             max_segments=max_segments, max_chars_per_segment=max_chars_per_segment)
+        verify_examples = index.get("segmentation") == "narration" and index["segment_count"] <= 8
+        if verify_examples:
+            say(0.40, "按字幕核对术语、数字和例题…")
+            compact = json.loads(materials)
+            notes = []
+            for segment in compact["segments"]:
+                try:
+                    evidence = _narration_evidence(segment, compact["title"], llm,
+                                                   max_tokens=max_tokens, cancelled=cancelled)
+                except LLMError as exc:
+                    warnings.append(f"例题核对未完成，使用原字幕成文：{exc}")
+                    break
+                if evidence and evidence != "无独立算例":
+                    notes.append(f"{segment['time']}\n{evidence}")
+            if notes:
+                messages[-1]["content"] += ("\n\n下面是算例和操作核对清单。把清单里有据的例子完整写进"
+                                            "对应段落，至少保留所有输入、计算或操作步骤与结果。"
+                                            "如果术语或符号在原字幕中是同音错字，使用核对后的写法。\n"
+                                            + "\n\n".join(notes))
         say(0.42, f"生成中：模板 {template.template_id} · 导出 {export_type}")
         try:
             raw = llm.chat(messages, max_tokens=max_tokens, cancelled=cancelled)
@@ -311,6 +485,16 @@ def generate(
         raw_path.write_text(raw, encoding="utf-8")
         text = raw
         say(0.80, f"模型返回 {len(raw)} 字，转为 {TARGET_FILES[export_type]}")
+        if verify_examples:
+            say(0.81, "复核正文里的数值和计算例子…")
+            try:
+                text, revision_count = _audit_narration_examples(raw, materials, llm,
+                                                                  max_tokens=max_tokens, cancelled=cancelled)
+            except LLMError as exc:
+                warnings.append(f"数值例题复核未完成：{exc}")
+            else:
+                if revision_count:
+                    warnings.append(f"根据原素材核对并修订了 {revision_count} 处数值或例题")
 
     # ── 落盘：按模板声明的形态产出，其余格式尽量派生 ──────────
     if export_note:
@@ -319,16 +503,18 @@ def generate(
 
     artifacts: list[dict] = []
     md_text = ""
+    native_tex = False
 
     if export_type == "tex":
         # tex 模板要的是 LaTeX 原文，直接落 lesson.tex
         tex_text = clean_tex(text)
-        if not _looks_like_tex(tex_text):
+        native_tex = _looks_like_tex(tex_text)
+        if not native_tex:
             # 模型（或离线规则整理）给的是 Markdown：直接写进 .tex 就是一份坏文件，
             # 校验会报「缺少 \documentclass」，用户拿到手也编不了。这里转成真正的 LaTeX。
             title = index.get("title") or template.name
             # 图片已经写成 ../frames/… 的不要再补一层前缀，否则路径翻倍
-            prefix = "" if "../frames/" in tex_text else "../"
+            prefix = "../"
             tex_text = md_to_tex(tex_text, title=title,
                                  author=f"视频讲义 · {template.name}",
                                  image_prefix=prefix)
@@ -336,7 +522,9 @@ def generate(
                             "已自动转换为 LaTeX 结构")
         target_path.write_text(tex_text, encoding="utf-8")
         artifacts.append({"kind": "tex", "path": str(target_path)})
-        if pdf:
+        if pdf and not defer_derivatives and native_tex:
+            warnings.append("模型返回的 LaTeX 源码需要先审阅，已跳过自动 PDF 编译")
+        if pdf and not defer_derivatives and not native_tex:
             pdf_path, log = compile_tex(target_path)
             if pdf_path:
                 artifacts.append({"kind": "pdf", "path": str(pdf_path)})
@@ -349,7 +537,7 @@ def generate(
         added: list[str] = []
         skipped: list[str] = []
         dropped: list[str] = []
-        if export_type == "markdown":
+        if export_type == "markdown" and not template.custom:
             md_text, added, skipped = ensure_sections(md_text, template, index)
             cleaned, dropped = strip_empty_sections(md_text)
             if dropped and len(cleaned.strip()) < 400:
@@ -369,7 +557,7 @@ def generate(
         lesson_md = out_dir / "lesson.md"
         lesson_md.write_text(md_text, encoding="utf-8")
         artifacts.insert(0, {"kind": "markdown", "path": str(lesson_md)})
-        if want_ipynb:
+        if want_ipynb and not defer_derivatives:
             notebook_artifact = write_notebook(md_text, out_dir)
             artifacts.append(notebook_artifact)
             say(0.86, f"Notebook：lesson.ipynb（{notebook_artifact['cells']} 个单元）")
@@ -382,6 +570,8 @@ def generate(
                               "files": tree})
             say(0.88, f"工程树：{len(tree)} 个文件 → {PROJECT_DIR}/")
         else:
+            if template.custom:
+                raise PipelineError('模型未按工程模板输出 <file path="..."> 文件块')
             warnings.append('模型没有输出 <file path="..."> 文件块，generated_project 为空')
         target_path = out_dir / "lesson.md"
 
@@ -390,7 +580,7 @@ def generate(
         target_path.write_text(json.dumps(notebook, ensure_ascii=False, indent=1), encoding="utf-8")
         artifacts.append({"kind": "ipynb", "path": str(target_path)})
 
-    elif export_type == "markdown" and (pdf or want_tex) and not want_ipynb:
+    elif export_type == "markdown" and (pdf or want_tex) and not want_ipynb and not defer_derivatives:
         derived, derive_warnings = write_derived(
             md_text, out_dir,
             index.get("title") or template.name,
@@ -410,6 +600,10 @@ def generate(
     if not raw_path.exists():
         raw_path.write_text(text, encoding="utf-8")
 
+    keep = {target_path, raw_path}
+    keep.update(Path(a["path"]) for a in artifacts if a.get("path"))
+    prune_target_dir(out_dir, keep)
+
     if report:
         report("report", 0.9, f"产物：{target_path.relative_to(root).as_posix()}"
                               f"（{target_path.stat().st_size / 1024:.0f} KB）"
@@ -417,7 +611,7 @@ def generate(
     notebook_path = next((a["path"] for a in artifacts if a.get("kind") == "ipynb"), "")
     return {"dir": out_dir, "target_path": target_path, "raw_path": raw_path,
             "export_type": deliverable_type, "export_pref": pref or "auto",
-            "hidden_export_type": export_type, "warnings": warnings,
+            "hidden_export_type": export_type, "native_tex": native_tex, "warnings": warnings,
             "notebook": notebook_path,
             "artifacts": artifacts, "assembled": assembled, "meta": assembled_meta}
 
@@ -436,7 +630,7 @@ def write_derived(md_text: str, out_dir: Path, title: str, *, pdf: bool = True,
     artifacts: list[dict] = []
     warnings: list[str] = []
     # 讲解文档里的图片已经是相对 lesson.md 的 ../frames/…，不能再补前缀
-    prefix = "" if "../frames/" in (md_text or "") else "../"
+    prefix = "../"
     tex = md_to_tex(md_text, title=title, author=author, image_prefix=prefix)
     tex_path = out_dir / "lesson.tex"
     tex_path.write_text(tex, encoding="utf-8")
@@ -582,7 +776,7 @@ def repair(
     return llm.chat(messages, max_tokens=max_tokens, temperature=0.1, cancelled=cancelled)
 
 
-RANGE_RE = re.compile(r"(\d{1,2}:\d{2}:\d{2})\s*[-–~至]\s*(\d{1,2}:\d{2}:\d{2})")
+RANGE_RE = re.compile(r"(\d{1,2}:\d{2}:\d{2})\s*[-–—~至]\s*(\d{1,2}:\d{2}:\d{2})")
 
 
 def _seconds(stamp: str) -> int:
@@ -687,7 +881,7 @@ def strip_empty_sections(text: str) -> tuple[str, list[str]]:
     return new_text, dropped
 
 
-def ensure_figures(text: str, index: dict) -> tuple[str, int, int]:
+def ensure_figures(text: str, index: dict, *, timed_only: bool = False) -> tuple[str, int, int]:
     """模型漏图时的确定性兜底：按页把主图补进正文。
 
     优先按「时间区间重叠」找对应小节（模型写的小节标题通常带 ``00:00:00 - 00:02:00``），
@@ -715,7 +909,7 @@ def ensure_figures(text: str, index: dict) -> tuple[str, int, int]:
         found = RANGE_RE.search(line)
         if found:
             headings.append((i, _seconds(found.group(1)), _seconds(found.group(2))))
-        else:
+        elif not timed_only:
             single = re.search(r"\d{1,2}:\d{2}:\d{2}", line)
             if single:
                 sec = _seconds(single.group(0))
@@ -735,10 +929,10 @@ def ensure_figures(text: str, index: dict) -> tuple[str, int, int]:
     plan: list[tuple[int, dict]] = []
     for seg in missing:
         start = seg.get("start") or 0
-        end = seg.get("end") or start + 1
+        image_time = _seconds(seg["image_time"]) if seg.get("image_time") else start
         target = None
         for line_no, lo, hi in headings:
-            if lo <= start < max(hi, lo + 1) or (start <= lo < end):
+            if lo <= image_time < hi:
                 target = line_no
                 break
         if target is None:
@@ -746,7 +940,7 @@ def ensure_figures(text: str, index: dict) -> tuple[str, int, int]:
             continue
         plan.append((target, seg))
 
-    for line_no, seg in sorted(plan, key=lambda x: -x[0]):
+    for line_no, seg in sorted(plan, key=lambda item: (item[0], item[1].get("image_time", "")), reverse=True):
         pos = line_no + 1
         while pos < len(lines) and not lines[pos].strip():
             pos += 1
@@ -754,6 +948,8 @@ def ensure_figures(text: str, index: dict) -> tuple[str, int, int]:
         inserted += 1
 
     new_text = "\n".join(lines)
+    if timed_only:
+        return new_text, inserted, 0
 
     # 正文小节都不带时间戳时，图无处安放：按顺序塞进各小节末尾，
     # 而不是统一堆一个「附：分页图示」——附录里只有图、没有内容，读起来像报错。
@@ -1030,6 +1226,8 @@ def _merge_overview(segments: list[dict], llm: LLMClient | None, index: dict,
     ]
     try:
         raw = llm.chat(messages, max_tokens=1800, temperature=0.35, cancelled=cancelled)
+    except Cancelled:
+        raise
     except Exception:  # noqa: BLE001
         return {}
     return _split_sections(raw)
@@ -1107,7 +1305,7 @@ def paged_document(index: dict, template: Template, route_result: dict,
                                     errors=page_errors)
         if not notes and failed >= len(segments):
             # 一页都没写出来 = 模型不可用；显式要报告时应当报错，而不是静默降级
-            raise PipelineError(_no_output_message(page_errors))
+            raise PipelineError(no_output_message(page_errors))
     missing = len(segments) - len(notes)
     if missing:
         warnings.append(f"有 {missing}/{len(segments)} 页模型没产出解说，已用原话兜底")
@@ -1151,9 +1349,13 @@ def paged_document(index: dict, template: Template, route_result: dict,
                       f"- 切分方式：{'按画面翻页' if index.get('segmentation') == 'page' else '按时间窗'}",
                       ""]
         elif any(k in name for k in ("概览", "大纲", "目录")):
-            lines += [f"- 页{seg['segment_id']} {seg.get('start_text')} ｜ "
-                      f"{(seg.get('title_hint') or re.sub(r'\\s+', ' ', str(seg.get('text') or ''))[:40])}"
-                      for seg in segments]
+            for seg in segments:
+                text = seg.get("title_hint") or re.sub(
+                    r"\s+", " ", str(seg.get("text") or "")
+                )[:40]
+                lines.append(
+                    f"- 页{seg['segment_id']} {seg.get('start_text')} ｜ {text}"
+                )
             lines.append("")
         elif any(k in name for k in ("知识点", "汇总", "要点", "符号")):
             lines += _bullets_from_pages(segments, notes)

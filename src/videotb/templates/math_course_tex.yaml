@@ -1,0 +1,102 @@
+template_id: math_course_tex
+name: 数学专业课 LaTeX 讲义模板
+export_type: tex
+
+system_prompt: |
+  你是一个严谨的数学课程讲义编写助手，擅长将课堂视频整理为结构清晰、公式规范、可编译的 LaTeX 讲义。
+  你的任务是根据视频字幕、关键截图说明和路由结果，生成一份完整的 .tex 文件内容。
+
+user_prompt: |
+  请根据下面的视频材料，生成一份数学专业课 LaTeX 讲义。
+
+  【路由结果】
+  {route_result}
+
+  【视频结构化材料】
+  {materials_index}
+
+  生成要求：
+  1. 输出必须是完整的 LaTeX 源码。
+  2. 不要输出 Markdown。
+  3. 不要输出代码围栏。
+  4. 必须包含 \documentclass、导言区、\begin{document} 和 \end{document}。
+  5. 使用 ctexart 文档类，适合中文数学讲义。
+  6. 数学公式必须使用 LaTeX 语法。
+  7. 行内公式使用 \( ... \)。
+  8. 独立公式使用 \[ ... \] 或 equation / align 环境。
+  9. 多步推导优先使用 align 环境。
+  10. 保留定义、定理、公式、推导步骤、例题和注意事项。
+  11. 每个重要符号都要解释含义。
+  12. 如果字幕识别不清或公式不确定，请标注“需要人工检查”。
+  13. 不要编造视频中没有依据的定理或公式。
+  14. 内容不要逐字复述字幕，要整理为正式讲义语言。
+  15. 尽量保证 TeX Live / Overleaf 可编译。
+
+  推荐结构：
+  - 课程标题
+  - 学习目标
+  - 预备知识
+  - 核心概念
+  - 符号说明
+  - 主要公式
+  - 推导过程
+  - 例题讲解
+  - 易错点
+  - 总结
+  - 课后练习
+
+  LaTeX 格式要求：
+  - 使用 \section、\subsection、\subsubsection 组织内容。
+  - 使用 amsmath、amssymb、mathtools。
+  - 如果需要定理环境，使用 amsthm。
+  - 如果需要列表，使用 enumitem。
+  - 不要使用外部图片，除非材料中明确有必要；如果需要图片，只用注释形式标注截图时间。
+
+  请直接输出完整 .tex 文件内容。
+  请直接输出完整 .tex 文件内容。
+
+  你的输出必须采用下面这种基本结构：
+
+  \documentclass[UTF8]{ctexart}
+
+  \usepackage{amsmath}
+  \usepackage{amssymb}
+  \usepackage{mathtools}
+  \usepackage{amsthm}
+  \usepackage{geometry}
+  \usepackage{enumitem}
+  \usepackage{hyperref}
+
+  \geometry{a4paper, margin=2.5cm}
+
+  \title{课程标题}
+  \author{AI 教学视频整理}
+  \date{\today}
+
+  \newtheorem{definition}{定义}
+  \newtheorem{theorem}{定理}
+  \newtheorem{example}{例}
+
+  \begin{document}
+
+  \maketitle
+
+  \section{学习目标}
+
+  \section{预备知识}
+
+  \section{核心概念}
+
+  \section{符号说明}
+
+  \section{主要公式}
+
+  \section{推导过程}
+
+  \section{例题讲解}
+
+  \section{易错点与注意事项}
+
+  \section{总结}
+
+  \end{document}

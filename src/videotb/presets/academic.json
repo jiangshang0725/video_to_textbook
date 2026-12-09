@@ -1,0 +1,27 @@
+{
+  "id": "academic",
+  "version": "1.1",
+  "name": "高校教学",
+  "base_template": "lecture_document",
+  "compatible_templates": [
+    "lecture_document",
+    "markdown_lesson",
+    "math_course_markdown",
+    "math_derivation_notes",
+    "math_course_tex",
+    "math_derivation_tex",
+    "physics_course_tex"
+  ],
+  "default_export": {
+    "primary": "lesson.md",
+    "files": ["lesson.md", "lesson.tex"],
+    "with_pdf": ["lesson.pdf"]
+  },
+  "allowed_exports": {
+    "markdown": {"primary": "lesson.md", "files": ["lesson.md"]},
+    "tex": {"primary": "lesson.tex", "files": ["lesson.md", "lesson.tex"], "with_pdf": ["lesson.pdf"]},
+    "pdf": {"primary": "lesson.pdf", "files": ["lesson.md", "lesson.tex", "lesson.pdf"]}
+  },
+  "prompt": "从本讲要解决的一个问题或具体情境切入，按读者理解所需的顺序组织概念。先解释含义，再给出定义、条件或计算规则，用完整算例说明如何运用及如何检查结果。用主题命名章节，最后归纳并给出自测与参考答案。推导说明每步依据，原视频的算例保留数据、符号和单位。默认用简体中文写作，保留必要的术语、符号和公式。",
+  "missing_evidence": "板书不可辨时引用可辨字幕并标出待核符号。无法证实的式子留缺项。纯概念课说明省略推导的原因。"
+}

@@ -68,9 +68,7 @@ try {
     $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
     $lines = @()
     foreach ($line in $result.Lines) {
-        $text = $line.Text.Trim()
-        if ($text) { $lines += $text }
-        if ($lines.Count -ge $MaxLines) { break }
+        $lines += $line.Text
     }
 
     $sw.Stop()

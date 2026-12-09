@@ -267,6 +267,7 @@ const FIELDS = {
 const CHECKS = {
   enable_scene_detect: '#f-scene', skip_whisper: '#f-skip',
   report_offline: '#f-offline', auto_report: '#f-autoreport', frame_dedupe: '#f-dedupe',
+  report_pdf: '#f-pdf',
 };
 
 function fillForm(s) {
@@ -284,6 +285,7 @@ function fillForm(s) {
     const el = $(sel);
     if (el) el.checked = !!s[key];
   }
+  setAudienceSelection(s.audience_preset || []);
   $('#transcript-field').classList.toggle('hidden', !s.skip_whisper);
   $('#key-hint').textContent = s._api_key_hint ? `已配置 ${s._api_key_hint}` : '未配置（本地服务可留空）';
   const keyBox = $('#f-api-key');
@@ -303,16 +305,10 @@ function fillForm(s) {
   }
   updateEnv();
   syncPreset();
-  // 预设认出来了：铺好模型候选、把上次记住的 Key 填回去
+  // 预设认出来了：铺好模型候选；API Key 不再写入浏览器 localStorage。
   const cur = PRESETS.find((p) => p.id === $('#f-preset').value);
   if (cur) {
     fillModelOptions(cur.models || []);
-    const keyInput = $('#f-api-key');
-    if (keyInput && !keyInput.value.trim()) {
-      let remembered = '';
-      try { remembered = localStorage.getItem(`videotb.key.${cur.id}`) || ''; } catch (e) { /* 忽略 */ }
-      if (remembered) keyInput.value = remembered;
-    }
     refreshPresetHint(cur, $('#f-api-base').value);
   }
 }
@@ -367,22 +363,17 @@ function refreshPresetHint(preset, base) {
   hint.title = preset.keys_url ? `申请 Key：${preset.keys_url}` : (preset.website || '');
 }
 
-/** 选预设 = 把这一套设置铺好：端点 / 模型 / 协议 / 模型候选 / 记住的 Key。 */
+/** 选预设 = 把这一套设置铺好：端点 / 模型 / 协议 / 模型候选；Key 不落浏览器。 */
 function applyPreset(preset, { keepKey = false } = {}) {
   if (!preset) return;
   const keyInput = $('#f-api-key');
-  const prevId = state.lastPreset || '';
-  if (!keepKey && prevId && keyInput && keyInput.value.trim()) {
-    try { localStorage.setItem(`videotb.key.${prevId}`, keyInput.value.trim()); } catch (e) { /* 忽略 */ }
-  }
   if (preset.base) $('#f-api-base').value = preset.base;
   if (preset.model) $('#f-api-model').value = preset.model;
   if (preset.wire) $('#f-wire').value = preset.wire;
   fillModelOptions(preset.models || (preset.model ? [preset.model] : []));
   if (keyInput) {
-    let remembered = '';
-    try { remembered = localStorage.getItem(`videotb.key.${preset.id}`) || ''; } catch (e) { /* 忽略 */ }
-    keyInput.value = remembered;
+    // 切换服务时不保留旧服务的 Key；用户必须显式重新输入。
+    if (!keepKey) keyInput.value = '';
     keyInput.placeholder = preset.local
       ? '本地服务可留空'
       : (preset.keys_url ? `粘贴 ${preset.name} 的 Key（申请：${preset.keys_url}）` : '粘贴 API Key');
@@ -416,6 +407,8 @@ function readForm() {
     const el = $(sel);
     if (el) out[key] = el.checked;
   }
+  out.audience_preset = state.audienceSelection || [];
+  if (!out.audience_preset.length) delete out.report_pdf;
   return out;
 }
 
@@ -439,19 +432,13 @@ async function loadTemplates() {
     state.templates = data.templates || [];
     PRESETS = data.presets || [];
     state.presets = PRESETS;
+    state.audiencePresets = data.audience_presets || [];
+    $('#f-audience').innerHTML = '<label><input type="checkbox" value="auto" /> 沿用自动路由</label>'
+      + state.audiencePresets.map((item) =>
+        `<label><input type="checkbox" value="${esc(item.id)}" /> ${esc(item.name)}</label>`).join('');
+    setAudienceSelection(data.current_audience_preset || []);
 
-    const tpl = $('#f-template');
-    const current = tpl.value;
-    tpl.innerHTML = '<option value="auto">自动（按视频类型）</option>'
-      + state.templates.map((t) =>
-        `<option value="${esc(t.id)}" title="${esc(t.description || '')}">${esc(t.name)}</option>`).join('');
-    if (current && (current === 'auto' || state.templates.some((t) => t.id === current))) {
-      tpl.value = current;
-    }
-    if (data.current && (data.current === 'auto' || state.templates.some((t) => t.id === data.current))) {
-      tpl.value = data.current;
-    }
-    showTemplateHint();
+    renderTemplateChoices(data.current || $('#f-template').value);
 
     const pre = $('#f-preset');
     pre.innerHTML = PRESETS.map((p) =>
@@ -464,6 +451,185 @@ async function loadTemplates() {
   } catch (err) {
     /* 模板接口不可用不影响主流程 */
   }
+}
+
+function setAudienceSelection(ids) {
+  state.audienceSelection = [...ids];
+  $$('#f-audience input').forEach((el) => {
+    el.checked = el.value === 'auto' ? !ids.length : ids.includes(el.value);
+  });
+  showAudiencePlan();
+}
+
+function showAudiencePlan() {
+  const target = $('#audience-plan');
+  if (!target) return;
+  const ids = state.audienceSelection || [];
+  const exportType = $('#f-export').value || 'auto';
+  const template = $('#f-template').value || 'auto';
+  const defs = state.audiencePresets || [];
+  target.replaceChildren();
+  for (const id of ids) {
+    const preset = defs.find((item) => item.id === id);
+    if (!preset) continue;
+    const project = preset.allowed_exports[template]?.template === template;
+    const combo = exportType === 'auto'
+      ? (project ? preset.allowed_exports[template] : preset.default_export)
+      : preset.allowed_exports[exportType];
+    const conflict = !combo || (template !== 'auto' && !preset.compatible_templates.includes(template))
+      || (project && exportType !== 'auto' && exportType !== template)
+      || (combo?.template && template !== 'auto' && combo.template !== template);
+    const line = document.createElement('div');
+    const attachments = conflict ? [] : combo.files.filter((file) => file !== combo.primary);
+    const optional = !conflict && $('#f-pdf').checked ? combo.with_pdf || [] : [];
+    const format = conflict ? '所选模板或格式不兼容' : [
+      `主件 ${combo.primary}`, attachments.join('、'), optional.length ? `条件附件 ${optional.join('、')}` : '',
+    ].filter(Boolean).join(' · ');
+    line.textContent = `${preset.name} · ${format}`;
+    target.append(line);
+  }
+  if (ids.length && state.ws?.name === state.current && state.ws?.evidence_pack_id && state.action === 'report') {
+    const line = document.createElement('div');
+    line.textContent = `复用证据 ${state.ws.evidence_pack_id}`;
+    target.append(line);
+  }
+}
+
+function renderTemplateChoices(selected) {
+  const field = $('#f-template');
+  field.replaceChildren(new Option('自动（按视频类型）', 'auto'));
+  for (const template of state.templates) {
+    const option = new Option(template.name, template.id);
+    option.title = template.description || '';
+    field.append(option);
+  }
+  field.value = state.templates.some((template) => template.id === selected) ? selected : 'auto';
+  showTemplateHint();
+}
+
+function renderTemplateSources(selected) {
+  const field = $('#template-source');
+  field.replaceChildren(new Option('新建模板', ''));
+  for (const template of state.templates) {
+    field.append(new Option(template.custom ? template.name : `复制内置模板：${template.name}`, template.id));
+  }
+  field.value = state.templates.some((template) => template.id === selected) ? selected : '';
+}
+
+function syncTemplateSections() {
+  $('#template-sections-field').classList.toggle('hidden', $('#template-export').value !== 'markdown');
+}
+
+function lockTemplateEditor(busy) {
+  for (const field of $$('#template-form input, #template-form textarea, #template-form select, #template-form button')) {
+    field.disabled = busy;
+  }
+}
+
+async function editTemplate(sourceId) {
+  const form = $('#template-form');
+  const error = $('#template-error');
+  error.textContent = '';
+  lockTemplateEditor(true);
+  try {
+    const { template } = sourceId ? await api(`/api/templates/${encodeURIComponent(sourceId)}`) : { template: {} };
+    form.dataset.templateId = template.custom ? template.template_id : '';
+    $('#template-id').textContent = template.custom ? `模板 ID：${template.template_id}` :
+      (sourceId ? '保存后会成为可编辑的自定义模板。' : '');
+    $('#template-name').value = template.custom ? template.name : (template.name ? `${template.name}（副本）` : '');
+    $('#template-description').value = template.description || '';
+    $('#template-export').value = template.export_type || 'markdown';
+    $('#template-sections').value = (template.required_sections || []).join('\n');
+    $('#template-system').value = template.system_prompt || '';
+    $('#template-prompt').value = template.user_prompt || '请根据视频素材生成教材。\n\n{materials_index}';
+    $('#template-delete').hidden = !template.custom;
+    syncTemplateSections();
+  } catch (err) {
+    error.textContent = err.message;
+    lockTemplateEditor(false);
+    $('#template-save').disabled = true;
+    $('#template-delete').hidden = true;
+    return;
+  }
+  lockTemplateEditor(false);
+}
+
+function bindTemplateEditor() {
+  const dialog = $('#template-dialog');
+  const form = $('#template-form');
+  const sources = $('#template-source');
+  const error = $('#template-error');
+  $('#btn-templates').addEventListener('click', async () => {
+    const selected = $('#f-template').value;
+    renderTemplateSources(selected);
+    const loading = editTemplate(sources.value);
+    dialog.showModal();
+    await loading;
+    $('#template-name').focus();
+  });
+  $('#template-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', (event) => {
+    if ($('#template-close').disabled) event.preventDefault();
+  });
+  sources.addEventListener('change', () => editTemplate(sources.value));
+  $('#template-export').addEventListener('change', syncTemplateSections);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const id = form.dataset.templateId;
+    const exportType = $('#template-export').value;
+    const draft = {
+      name: $('#template-name').value,
+      description: $('#template-description').value,
+      export_type: exportType,
+      required_sections: exportType === 'markdown' ? $('#template-sections').value.split(/\r?\n/).filter((line) => line.trim()) : [],
+      system_prompt: $('#template-system').value,
+      user_prompt: $('#template-prompt').value,
+    };
+    error.textContent = '';
+    lockTemplateEditor(true);
+    try {
+      const path = id ? `/api/templates/${encodeURIComponent(id)}` : '/api/templates';
+      const { template } = await api(path, { method: 'POST', body: draft });
+      const option = { id: template.template_id, name: template.name, description: template.description,
+        export_type: template.export_type, custom: true };
+      state.templates = state.templates.filter((entry) => entry.id !== option.id).concat(option);
+      form.dataset.templateId = option.id;
+      renderTemplateSources(option.id);
+      $('#template-id').textContent = `模板 ID：${option.id}`;
+      $('#template-delete').hidden = false;
+      renderTemplateChoices(option.id);
+      $('#f-export').value = 'auto';
+      const saved = await api('/api/settings', { method: 'POST', body: { settings: {
+        report_template: option.id, report_export: 'auto',
+      } } });
+      state.settings = saved.settings;
+      dialog.close();
+      toast(`已保存并选用「${template.name}」`);
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      lockTemplateEditor(false);
+    }
+  });
+  $('#template-delete').addEventListener('click', async () => {
+    const id = form.dataset.templateId;
+    if (!id || !confirm(`删除「${$('#template-name').value}」？`)) return;
+    error.textContent = '';
+    lockTemplateEditor(true);
+    try {
+      await api(`/api/templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const selected = $('#f-template').value;
+      state.templates = state.templates.filter((template) => template.id !== id);
+      renderTemplateChoices(selected);
+      if (selected === id) scheduleSettingsSave();
+      dialog.close();
+      toast('已删除模板');
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      lockTemplateEditor(false);
+    }
+  });
 }
 
 function showWireHint() {
@@ -480,11 +646,11 @@ function showTemplateHint() {
   if (!hint) return;
   if (id === 'auto' || !id) {
     hint.textContent = '· 自动';
-    hint.title = '按视频类型自动挑模板（讲解类默认 lecture_document）';
+    hint.title = '按视频类型选择教材、代码 Notebook、公式 LaTeX 或项目模板';
     return;
   }
   const t = state.templates.find((x) => x.id === id);
-  hint.textContent = t ? `· 导出 ${t.export_type}` : '';
+  hint.textContent = t ? `· ${t.custom ? '自定义 · ' : ''}导出 ${t.export_type}` : '';
   hint.title = t ? (t.description || '') : '';
 }
 
@@ -637,6 +803,8 @@ async function openWorkspace(name, view = 'preview') {
     const data = await api(`/api/ws/${encodeURIComponent(name)}/info`);
     state.ws = data.workspace;
     renderWorkspaceHeader();
+    showAudiencePlan();
+    renderDeliveries(name, state.ws.deliveries, state.ws.delivery_attempts);
     $('#cnt-frames').textContent = state.ws.frames;
     $('#cnt-md').textContent = state.ws.markdown.length;
     await Promise.all([loadMarkdown(), loadFrames(), loadFiles()]);
@@ -653,7 +821,8 @@ function renderWorkspaceHeader() {
   $('#pv-title').textContent = w.display || w.name;
   $('#pv-sub').textContent = `${w.name} · ${w.frames} 张截图 · ${(w.markdown || []).length} 个 Markdown`;
   const sel = $('#pv-select');
-  const files = w.markdown_files || w.markdown || [];
+  const files = [...(w.markdown_files || w.markdown || []), ...(w.deliveries || []).flatMap((delivery) =>
+    delivery.artifacts.filter((item) => item.path.endsWith('/lesson.md')).map((item) => item.path))];
   sel.innerHTML = files.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
   sel.classList.toggle('hidden', files.length === 0);
   if (state.mdName) sel.value = state.mdName;
@@ -663,19 +832,91 @@ function renderWorkspaceHeader() {
   $('#fl-sub').textContent = w.path;
 }
 
+function renderDeliveries(name, deliveries = [], attempts = []) {
+  const box = $('#r-deliveries');
+  box.replaceChildren();
+  if (!deliveries.length && !attempts.length) return;
+  const base = `/api/ws/${encodeURIComponent(name)}`;
+  $('#result-card').classList.remove('hidden');
+  $('#r-report').textContent = '场景交付';
+  for (const delivery of deliveries) {
+    const row = document.createElement('div');
+    const label = document.createElement('strong');
+    label.textContent = (state.audiencePresets || []).find((preset) => preset.id === delivery.audience_preset)?.name
+      || delivery.audience_preset;
+    row.append(label);
+    const artifacts = delivery.artifacts.filter((item) => item.kind !== 'figure').sort(
+      (a, b) => Number(b.path === delivery.primary) - Number(a.path === delivery.primary));
+    for (const item of artifacts) {
+      const link = document.createElement('a');
+      link.className = 'btn btn-sm';
+      link.textContent = item.path.split('/').slice(2).join('/');
+      const query = `run_id=${encodeURIComponent(delivery.run_id)}&revision=${delivery.revision}`;
+      const lesson = item.path.endsWith('/lesson.md');
+      link.href = item.path.endsWith('/bundle.zip') ? `${base}/bundle?${query}`
+        : `${base}/${item.kind === 'pdf' ? 'file' : 'download'}/${encPath(item.path)}?revision=${delivery.revision}`;
+      if (lesson) {
+        link.addEventListener('click', async (event) => {
+          event.preventDefault();
+          if (state.ws?.name !== name) await openWorkspace(name, 'preview');
+          await loadMarkdown(item.path);
+          $('#pv-select').value = item.path;
+          showView('preview');
+        });
+      }
+      row.append(link);
+    }
+    for (const warning of delivery.validation?.warnings || []) {
+      const status = document.createElement('div');
+      status.className = 'hint';
+      status.textContent = warning;
+      row.append(status);
+    }
+    box.append(row);
+  }
+  for (const attempt of attempts) {
+    if (attempt.status === 'published') continue;
+    const row = document.createElement('div');
+    row.textContent = `${attempt.audience_preset} · ${attempt.error}`;
+    if (attempt.status === 'failed' && attempt.code !== 'revision_conflict') {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-sm';
+      retry.textContent = '重试此场景';
+      retry.addEventListener('click', async () => {
+        retry.disabled = true;
+        try {
+          const data = await api(`${base}/deliveries/${encodeURIComponent(attempt.run_id)}/retry`,
+                                 { method: 'POST', body: { settings: readForm() } });
+          state.job = data.job.id;
+          $('#console').replaceChildren();
+          attachJob(data.job.id, 0, 'report');
+        } catch (err) {
+          toast(err.message, 'err');
+          retry.disabled = false;
+        }
+      });
+      row.append(retry);
+    }
+    box.append(row);
+  }
+}
+
 async function loadMarkdown(name = '') {
   if (!state.current) return;
   try {
     const q = name || state.mdName || '';
     const data = await api(`/api/ws/${encodeURIComponent(state.current)}/md?name=${encodeURIComponent(q)}`);
     state.mdText = data.text;
-    state.mdName = data.name;
-    const base = `/api/ws/${encodeURIComponent(state.current)}/file/`;
+    state.mdName = data.rel || data.name;
+    const rel = data.rel || data.name || '';
+    const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : '';
+    const base = `/api/ws/${encodeURIComponent(state.current)}/file/${encPath(dir)}`;
     $('#pv-doc').innerHTML = renderMarkdown(data.text, base, $('#pv-toc'));
     $('#pv-empty').classList.add('hidden');
     $('#pv-layout').classList.remove('hidden');
     const sel = $('#pv-select');
-    if (sel.value !== data.name) sel.value = data.name;
+    if (sel.value !== state.mdName) sel.value = state.mdName;
     $('#btn-pv-close')?.classList.remove('hidden');
     bindDocEvents();
   } catch (err) {
@@ -980,6 +1221,14 @@ async function finishJob(status, action = '', result = null) {
   state.settings = data.settings;
   renderWorkspaces();
 
+  if (result?.report?.engine === 'presets') {
+    $('#r-frames').textContent = result.frames;
+    $('#r-elapsed').textContent = result.elapsed ?? 0;
+    $('#result-tag').textContent = status === 'done' ? '完成' : status === 'canceled' ? '已取消' : '部分或全部失败';
+    renderDeliveries(result.name, result.report.deliveries, result.report.delivery_attempts);
+    return;
+  }
+  $('#r-deliveries').replaceChildren();
   if (status === 'done') {
     // 作业自己报的产物目录最准；列表按修改时间排，测试残留/别的目录可能排在前面
     const wanted = (result && result.name) || '';
@@ -1328,11 +1577,21 @@ function bindEvents() {
   });
   $('#btn-llm-test').addEventListener('click', testLLM);
   $('#lb-ocr').addEventListener('click', ocrCurrentFrame);
+  bindTemplateEditor();
   $('#f-template').addEventListener('change', () => {
     showTemplateHint();
-    const t = state.templates.find((x) => x.id === $('#f-template').value);
-    if (t && $('#f-export').value === 'auto') $('#f-export').value = t.export_type || 'markdown';
+    showAudiencePlan();
   });
+  $('#f-audience').addEventListener('change', (event) => {
+    const { value, checked } = event.target;
+    const ids = state.audienceSelection || [];
+    setAudienceSelection(value === 'auto' ? [] : (checked ? [...ids, value] : ids.filter((id) => id !== value)));
+  });
+  $('#f-export').addEventListener('change', () => {
+    if ($('#f-export').value === 'pdf') $('#f-pdf').checked = true;
+    showAudiencePlan();
+  });
+  $('#f-pdf').addEventListener('change', showAudiencePlan);
   $('#f-media').addEventListener('change', (e) => {
     const vision = e.target.value === 'vision';
     $('#f-vision-frames').disabled = !vision && e.target.value !== 'ocr';
@@ -1343,6 +1602,7 @@ function bindEvents() {
     const btn = e.target.closest('button');
     if (!btn) return;
     state.action = btn.dataset.action;
+    showAudiencePlan();
     $$('#action-seg button').forEach((b) => b.classList.toggle('active', b === btn));
   });
 
@@ -1358,6 +1618,7 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
+    if ($('#template-dialog').open) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); startRun(); }
     if (e.key === 'Escape') {
       // 顺序：灯箱 → 浏览弹窗 → 预览里的稿件
@@ -1440,6 +1701,9 @@ async function replayJob(jobId) {
       $('#result-card').classList.remove('hidden');
       $('#r-frames').textContent = job.result.frames;
       $('#r-elapsed').textContent = (job.elapsed || 0).toFixed(1);
+      if (job.result.report?.engine === 'presets') {
+        renderDeliveries(job.result.name, job.result.report.deliveries, job.result.report.delivery_attempts);
+      }
     }
   } catch (err) {
     /* 作业已过期（服务重启后内存清空）时静默忽略 */

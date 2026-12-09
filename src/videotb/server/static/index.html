@@ -233,6 +233,13 @@
 
               <details class="adv">
                 <summary>报告与导出（模板 / 格式默认自动）</summary>
+                <fieldset class="field">
+                  <legend class="label">受众预设</legend>
+                  <div class="row" id="f-audience">
+                    <label><input type="checkbox" value="auto" checked /> 沿用自动路由</label>
+                  </div>
+                  <div id="audience-plan" class="hint" aria-live="polite"></div>
+                </fieldset>
                 <div class="grid-3">
                   <div class="field">
                     <label class="label" for="f-template">报告模板 <span class="faint" id="template-hint"></span></label>
@@ -240,6 +247,7 @@
                       <option value="auto">自动（按视频类型）</option>
                       <option value="lecture_document">讲解文档（分章讲解稿）</option>
                     </select>
+                    <button type="button" class="btn btn-sm" id="btn-templates">管理模板</button>
                   </div>
                   <div class="field">
                     <label class="label" for="f-export">导出格式</label>
@@ -248,8 +256,12 @@
                       <option value="markdown">Markdown</option>
                       <option value="ipynb">Jupyter Notebook</option>
                       <option value="tex">LaTeX / PDF</option>
-                      <option value="langchain_project">工程项目树</option>
+                      <option value="pdf">PDF（必需）</option>
+                      <option value="bundle">便携知识包</option>
+                      <option value="langchain_project">LangChain 工程项目树</option>
+                      <option value="langgraph_project">LangGraph 工程项目树</option>
                     </select>
+                    <label><input id="f-pdf" type="checkbox" checked /> 尝试编译 PDF</label>
                   </div>
                   <div class="field">
                     <label class="label" for="f-mode">生成方式</label>
@@ -407,6 +419,7 @@
                 <div class="stat"><div class="k">用时</div><div class="v"><span id="r-elapsed">0</span><small>s</small></div></div>
               </div>
               <div class="hint" id="r-report" style="margin-bottom:10px">—</div>
+              <div id="r-deliveries" aria-live="polite"></div>
               <div class="row" style="gap:8px">
                 <button class="btn btn-sm" id="btn-open-preview">打开预览</button>
                 <button class="btn btn-sm" id="btn-open-frames">看截图</button>
@@ -522,6 +535,43 @@
     </div>
   </div>
 </div>
+
+<dialog id="template-dialog" class="template-dialog" aria-labelledby="template-dialog-title">
+  <form id="template-form">
+    <div class="modal-head">
+      <h2 id="template-dialog-title">输出模板</h2>
+      <button class="icon-btn" id="template-close" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="template-fields">
+      <label class="field">编辑对象<select class="select" id="template-source"></select></label>
+      <p class="hint" id="template-id"></p>
+      <label class="field">模板名称<input class="input" id="template-name" required maxlength="80"></label>
+      <label class="field">说明<input class="input" id="template-description" maxlength="500"></label>
+      <label class="field">输出格式<select class="select" id="template-export">
+        <option value="markdown">Markdown</option>
+        <option value="ipynb">Jupyter Notebook</option>
+        <option value="tex">LaTeX</option>
+        <option value="langchain_project">LangChain 工程</option>
+        <option value="langgraph_project">LangGraph 工程</option>
+      </select></label>
+      <label class="field" id="template-sections-field">必备章节（每行一个）
+        <textarea class="textarea" id="template-sections" rows="3"></textarea>
+      </label>
+      <label class="field">系统提示词（可选）
+        <textarea class="textarea" id="template-system" maxlength="12000" rows="3"></textarea>
+      </label>
+      <label class="field">输出要求
+        <textarea class="textarea" id="template-prompt" maxlength="40000" rows="7" required></textarea>
+      </label>
+      <p class="hint">可用 <code>{materials_index}</code> 插入视频素材，<code>{route_result}</code> 插入分类结果。省略素材占位符时会自动附加素材。自定义模板需要模型服务。</p>
+      <p class="template-error" id="template-error" role="status"></p>
+    </div>
+    <div class="modal-foot template-actions">
+      <button class="btn btn-sm btn-danger" type="button" id="template-delete" hidden>删除</button>
+      <button class="btn btn-primary" type="submit" id="template-save">保存并使用</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="toast-wrap" id="toasts"></div>
 
