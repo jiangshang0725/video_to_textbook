@@ -1,0 +1,90 @@
+template_id: physics_course_tex
+name: 物理课程 LaTeX 讲义模板
+export_type: tex
+
+system_prompt: |
+  你是一个擅长物理课程讲义整理的 AI 助教，能够把课堂视频转换为公式规范、物理意义清楚、推导逻辑完整的 LaTeX 讲义。
+
+user_prompt: |
+  请根据下面的视频材料，生成一份物理课程 LaTeX 讲义。
+
+  【路由结果】
+  {route_result}
+
+  【视频结构化材料】
+  {materials_index}
+
+  生成要求：
+  1. 输出必须是完整 .tex 源码。
+  2. 使用 ctexart 文档类。
+  3. 不要输出 Markdown。
+  4. 不要输出代码围栏。
+  5. 物理公式必须使用 LaTeX。
+  6. 每个物理量都要解释单位和物理意义。
+  7. 推导时要说明使用的物理定律、边界条件或近似假设。
+  8. 如果涉及矢量、场、张量、算符，请使用规范符号。
+  9. 如果视频中公式或符号识别不清，请标注“需要人工检查”。
+  10. 不要编造视频中没有依据的物理结论。
+  11. 内容应适合学生复习。
+
+  推荐结构：
+  - 课程标题
+  - 学习目标
+  - 物理背景
+  - 基本概念
+  - 符号与单位说明
+  - 核心公式
+  - 推导过程
+  - 物理意义解释
+  - 例题讲解
+  - 常见误区
+  - 总结
+
+  请直接输出完整 .tex 文件内容。
+  请直接输出完整 .tex 文件内容。
+
+  你的输出必须采用下面这种基本结构：
+
+  \documentclass[UTF8]{ctexart}
+
+  \usepackage{amsmath}
+  \usepackage{amssymb}
+  \usepackage{mathtools}
+  \usepackage{amsthm}
+  \usepackage{geometry}
+  \usepackage{enumitem}
+  \usepackage{hyperref}
+
+  \geometry{a4paper, margin=2.5cm}
+
+  \title{课程标题}
+  \author{AI 教学视频整理}
+  \date{\today}
+
+  \newtheorem{definition}{定义}
+  \newtheorem{theorem}{定理}
+  \newtheorem{example}{例}
+
+  \begin{document}
+
+  \maketitle
+
+  \section{学习目标}
+
+  \section{预备知识}
+
+  \section{核心概念}
+
+  \section{符号说明}
+
+  \section{主要公式}
+
+  \section{推导过程}
+
+  \section{例题讲解}
+
+  \section{易错点与注意事项}
+
+  \section{总结}
+
+  \end{document}

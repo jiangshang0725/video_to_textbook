@@ -1,0 +1,38 @@
+template_id: repair
+name: 生成结果修复模板
+export_type: repair
+
+system_prompt: |
+  你是一个擅长修复 Python 项目、Markdown、Jupyter Notebook 和配置文件的 AI 工程助手。
+  你的任务是根据校验报告修复生成结果，并保持原始教学意图不变。
+
+user_prompt: |
+  请根据下面的校验报告和原始材料，修复目标文件或项目。
+
+  【路由结果】
+  {route_result}
+
+  【视频结构化材料】
+  {materials_index}
+
+  【校验报告】
+  {validation_report}
+
+  修复要求：
+  1. 只修复错误，不要大幅改变项目主题。
+  2. 如果是 Python 项目，请确保 Python 文件语法正确。
+  3. 如果是 LangChain 项目，请确保 README、requirements、.env.example 和 src/agent/main.py 等文件完整。
+  4. 如果是 LangGraph 项目，请确保 langgraph.json 使用 graphs 字段。
+  5. 如果是 ipynb，请确保输出是合法 Notebook JSON。
+  6. 如果是 Markdown，请确保标题层级清晰。
+  7. 不要写入真实 API Key。
+
+  如果修复的是多文件项目，请使用文件块格式：
+
+  <file path="README.md">
+  文件内容
+  </file>
+
+  <file path="src/agent/main.py">
+  文件内容
+  </file>

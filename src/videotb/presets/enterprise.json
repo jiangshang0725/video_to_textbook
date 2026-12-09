@@ -1,0 +1,20 @@
+{
+  "id": "enterprise",
+  "version": "1.0",
+  "name": "企业培训",
+  "base_template": "software_manual_docx",
+  "compatible_templates": ["software_manual_docx"],
+  "default_export": {
+    "primary": "lesson.md",
+    "files": ["lesson.md", "quiz.json", "quiz.csv", "bundle.zip"],
+    "with_pdf": ["lesson.tex", "lesson.pdf"]
+  },
+  "allowed_exports": {
+    "markdown": {"primary": "lesson.md", "files": ["lesson.md", "quiz.json", "quiz.csv", "bundle.zip"]},
+    "tex": {"primary": "lesson.tex", "files": ["lesson.md", "lesson.tex", "quiz.json", "quiz.csv", "bundle.zip"], "with_pdf": ["lesson.pdf"]},
+    "pdf": {"primary": "lesson.pdf", "files": ["lesson.md", "lesson.tex", "lesson.pdf", "quiz.json", "quiz.csv", "bundle.zip"]},
+    "bundle": {"primary": "bundle.zip", "files": ["lesson.md", "quiz.json", "quiz.csv", "bundle.zip"], "with_pdf": ["lesson.tex", "lesson.pdf"]}
+  },
+  "prompt": "写明完成目标和前置条件，逐步列操作与可观察的完成判据，附有出处的截图、术语和考核题。",
+  "missing_evidence": "字幕可支持无图步骤。企业政策、审批角色或异常处置缺证时列为待确认。关键步骤缺可核判据时阻断 SOP 发布。"
+}

@@ -3,7 +3,7 @@ authors = ["jiangshang <129834348+jiangshang0725@users.noreply.github.com>"]
 channels = ["conda-forge"]
 name = "video_to_textbook"
 platforms = ["win-64"]
-version = "0.6.0"
+version = "0.7.0rc1"
 
 [tasks]
 # 本地 Web UI（默认入口）：pixi run ui

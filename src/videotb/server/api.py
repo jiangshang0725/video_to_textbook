@@ -27,18 +27,22 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import shutil
 import time
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote
 
 from ..config import (API_PRESETS, AUDIO_SUFFIXES, MEDIA_SUFFIXES, VIDEO_SUFFIXES,
-                      Settings, load_settings, project_root, save_settings)
+                      Settings, is_local_base, load_settings, project_root, save_settings)
 from ..core import PipelineError
 from ..core.media import probe_video
+from ..core.pipeline import validate_report_config
+from ..core.presets import PRESET_ONLY_EXPORTS, PresetError, list_audience_presets
 from ..core.workspace import (Workspace, discover, export_zip, human_size,
-                              remove_workspace, safe_join)
+                              redact_manifest, remove_workspace, safe_join)
 from .jobs import JobManager, merge_settings, public_settings
 
 JSON = "application/json; charset=utf-8"
@@ -74,6 +78,21 @@ def file_response(path: Path, *, download: bool = False, content_type: str | Non
     if download:
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(path.name)}"
     return Response(status=200, body=path.read_bytes(), content_type=ctype, headers=headers)
+
+
+def manifest_response(path: Path, *, download: bool = False) -> Response:
+    """manifest 只能以脱敏后的内容离开服务端。"""
+    try:
+        data = redact_manifest(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return error_response("manifest 无法读取", 404)
+    data.setdefault("audience_preset", [])
+    headers = {"Cache-Control": "no-cache"}
+    if download:
+        headers["Content-Disposition"] = "attachment; filename*=UTF-8''manifest.json"
+    return Response(status=200,
+                    body=json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"),
+                    content_type=JSON, headers=headers)
 
 
 class Api:
@@ -131,7 +150,10 @@ class Api:
 
     def settings_save(self, ctx) -> Response:
         incoming = (ctx.json or {}).get("settings") or ctx.json or {}
-        merged = merge_settings(self.settings(), incoming)
+        try:
+            merged = merge_settings(self.settings(), incoming)
+        except PresetError as exc:
+            return json_response(exc.payload(), exc.status)
         save_settings(merged)
         return json_response({"ok": True, "settings": public_settings(merged)})
 
@@ -160,12 +182,45 @@ class Api:
             "wires": [{"id": "auto", "label": "自动"}] + [
                 {"id": w, "label": w} for w in WIRES],
             "presets": presets(),
+            "audience_presets": list_audience_presets(),
+            "current_audience_preset": settings.audience_preset,
             "current": settings.report_template,
             "current_engine": settings.report_engine,
             "current_mode": settings.report_mode,
             "current_profile": settings.report_profile,
             "current_wire": settings.api_wire,
         })
+
+    def template_get(self, ctx) -> Response:
+        from ..core.templates import get_template
+
+        template = get_template(ctx.params["id"])
+        if template is None:
+            return error_response("模板不存在", 404)
+        return json_response({"ok": True, "template": asdict(template)})
+
+    def template_save(self, ctx) -> Response:
+        from ..core.templates import save_template
+
+        template_id = ctx.params.get("id")
+        try:
+            template = save_template(ctx.json, template_id)
+        except FileNotFoundError:
+            return error_response("自定义模板不存在", 404)
+        except ValueError as exc:
+            return error_response(str(exc))
+        return json_response({"ok": True, "template": asdict(template)}, 200 if template_id else 201)
+
+    def template_delete(self, ctx) -> Response:
+        from ..core.templates import delete_template
+
+        try:
+            delete_template(ctx.params["id"])
+        except ValueError as exc:
+            return error_response(str(exc))
+        except FileNotFoundError:
+            return error_response("自定义模板不存在", 404)
+        return json_response({"ok": True})
 
     def media_info(self, ctx) -> Response:
         """画面通道：有哪些 OCR 后端、三档模式说明；顺带报下载后端。"""
@@ -217,7 +272,17 @@ class Api:
         from ..core.llm import LLMClient, LLMError  # noqa: PLC0415
 
         incoming = (ctx.json or {}).get("settings") or {}
-        merged = merge_settings(self.settings(), incoming)
+        old = self.settings()
+        new_base = str(incoming.get("api_base") or "").rstrip("/")
+        new_provider = str(incoming.get("api_provider") or "")
+        explicit_key = str(incoming.get("api_key") or "").strip()
+        if explicit_key in ("***", "***"):
+            explicit_key = ""
+        local_base = is_local_base(new_base)
+        if (new_base and new_base != old.api_base_effective().rstrip("/")
+                or new_provider and new_provider != old.api_provider) and not explicit_key and not local_base:
+            return error_response("切换 API 地址或服务时必须重新输入 API Key", 400)
+        merged = merge_settings(old, incoming)
         client = LLMClient(merged.llm())
         try:
             result = client.test()
@@ -327,20 +392,43 @@ class Api:
     def job_create(self, ctx) -> Response:
         payload = ctx.json or {}
         action = payload.get("action", "full")
-        merged = merge_settings(self.settings(), payload.get("settings") or {})
+        incoming = payload.get("settings") or {}
+        try:
+            current = self.settings()
+            overrides = {"audience_preset": [], **incoming}
+            if ("audience_preset" not in incoming and "report_export" not in incoming
+                    and current.report_export in PRESET_ONLY_EXPORTS):
+                overrides["report_export"] = "auto"
+            merged = merge_settings(current, overrides)
+        except PresetError as exc:
+            return json_response(exc.payload(), exc.status)
         # 前端把「当前选中的工作区」一起带上来：报告这类「再加工」就该跑在它上面，
         # 而不是跑在输出目录字段偶然解析出来的另一个目录里。
         target_ws = str(payload.get("ws") or "").strip()
         if target_ws:
-            cand = Path(target_ws).expanduser()
-            if not cand.is_absolute():
-                cand = merged.workspace_root_path() / target_ws
-            if not cand.exists():
+            try:
+                cand = safe_join(merged.workspace_root_path(), target_ws)
+            except PermissionError:
+                return error_response(f"工作区不在输出根目录内：{target_ws}", 403)
+            if not cand.is_dir():
                 return error_response(f"工作区不存在：{target_ws}", 404)
             merged.out = str(cand)
-        save_settings(merged)
         try:
-            job = self.jobs.start(merged, action=action)
+            delivery_plan = validate_report_config(merged, action, pdf_explicit="report_pdf" in incoming)
+        except PresetError as exc:
+            return json_response(exc.payload(), exc.status)
+        except PipelineError as exc:
+            return error_response(str(exc), 400)
+        # 新版客户端通过配置接口保存偏好。旧客户端继续在创建作业时保存原有表单字段。
+        if "audience_preset" not in incoming:
+            saved = replace(merged, audience_preset=current.audience_preset)
+            if current.audience_preset and "report_export" not in incoming:
+                saved.report_export = current.report_export
+            if current.audience_preset and "report_template" not in incoming:
+                saved.report_template = current.report_template
+            save_settings(saved)
+        try:
+            job = self.jobs.start(merged, action=action, delivery_plan=delivery_plan)
         except RuntimeError as exc:
             return error_response(str(exc), 409)
         return json_response({"ok": True, "job": job.snapshot(0)})
@@ -348,11 +436,34 @@ class Api:
     def job_list(self, ctx) -> Response:
         return json_response({"ok": True, "jobs": self.jobs.list()})
 
+    def delivery_retry(self, ctx) -> Response:
+        from ..core.delivery_publication import DeliveryConflict, retry_record
+        from ..core.presets import DeliveryPlan
+
+        run_id = ctx.params["run_id"]
+        try:
+            ws = self.workspace(ctx.params["name"])
+            record = retry_record(ws.root, run_id)
+            settings = merge_settings(self.settings(), (ctx.json or {}).get("settings") or {})
+            settings.out = str(ws.root)
+            plan = DeliveryPlan(**record["plan"])
+            job = self.jobs.start(settings, action="report", delivery_plan=(plan,), retry=record)
+        except PresetError as exc:
+            return json_response(exc.payload(), exc.status)
+        except FileNotFoundError as exc:
+            return error_response(str(exc), 404)
+        except (DeliveryConflict, RuntimeError) as exc:
+            return error_response(str(exc), 409)
+        return json_response({"ok": True, "job": job.snapshot(0)})
+
     def job_get(self, ctx) -> Response:
         job = self.jobs.get(ctx.params.get("id", ""))
         if job is None:
             return error_response("作业不存在", 404)
-        since = int(ctx.query.get("since", "0") or 0)
+        try:
+            since = max(0, int(ctx.query.get("since", "0") or 0))
+        except ValueError:
+            since = 0
         return json_response({"ok": True, "job": job.snapshot(since)})
 
     def job_cancel(self, ctx) -> Response:
@@ -363,7 +474,10 @@ class Api:
         job = self.jobs.get(ctx.params.get("id", ""))
         if job is None:
             return error_response("作业不存在", 404)
-        since = int(ctx.query.get("since", "0") or 0)
+        try:
+            since = max(0, int(ctx.query.get("since", "0") or 0))
+        except ValueError:
+            since = 0
 
         def stream(handler) -> None:
             handler.send_sse_headers()
@@ -411,20 +525,19 @@ class Api:
         info["artifacts"] = ws.artifacts()
         info["nested"] = ws.tree_artifacts()
         info["markdown_files"] = ws.markdown_files()
-        info["manifest"] = ws.manifest()
-        route_path = ws.root / "ai_input_package" / "route_result.json"
+        info["manifest"] = {**ws.manifest(), **{key: info[key] for key in (
+            "report", "report_pack_id", "report_stale", "audience_preset", "deliveries", "delivery_attempts",
+        )}}
+        from ..core.publication import READ_ERRORS, published_file
+
         info["route_result"] = {}
-        if route_path.exists():
-            try:
-                info["route_result"] = json.loads(route_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                pass
-        validation_path = ws.root / "target_output" / "validation_report.json"
         info["validation"] = {}
-        if validation_path.exists():
+        for key, relative in (("route_result", "ai_input_package/route_result.json"),
+                              ("validation", "target_output/validation_report.json")):
             try:
-                info["validation"] = json.loads(validation_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                if path := published_file(ws.root, relative):
+                    info[key] = json.loads(path.read_text(encoding="utf-8"))
+            except READ_ERRORS:
                 pass
         return json_response({"ok": True, "workspace": info})
 
@@ -441,7 +554,8 @@ class Api:
             sub = safe_join(ws.root, ctx.params.get("sub", ""))
         except (FileNotFoundError, PermissionError) as exc:
             return error_response(str(exc), 404)
-        if not sub.is_dir():
+        parts = sub.relative_to(ws.root.resolve()).parts
+        if not sub.is_dir() or (parts and parts[0].casefold() in (".videotb", "deliveries")):
             return error_response("目录不存在", 404)
         items = []
         for p in sorted(sub.iterdir(), key=lambda x: x.name):
@@ -467,33 +581,102 @@ class Api:
         except FileNotFoundError as exc:
             return error_response(str(exc), 404)
         name = ctx.query.get("name", "")
-        path = ws.md_path(name or None)
-        if path is None:
+        if name.startswith("deliveries/") and name.endswith(".md"):
+            response = self._delivery_file(ws, name.split("/")[1], None, name)
+            if response.status != 200:
+                return response
+            return json_response({"ok": True, "name": Path(name).name, "rel": name,
+                                  "size": len(response.body), "text": response.body.decode("utf-8"),
+                                  "updated": ""})
+        entry = ws.markdown_entry(name or None, release=ctx.query.get("release") or None,
+                                  asset_url=f"/api/ws/{quote(ws.name, safe='')}/file/")
+        if entry is None:
             return error_response("没有 Markdown 文件", 404)
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        relative, path, text = entry
+        if text is None:
+            text = path.read_text(encoding="utf-8", errors="ignore")
         return json_response({
             "ok": True,
             "name": path.name,
+            "rel": relative,
             "size": path.stat().st_size,
             "text": text,
             "updated": time.strftime("%H:%M:%S", time.localtime(path.stat().st_mtime)),
         })
 
-    def ws_file(self, ctx) -> Response:
+    def _delivery_file(self, ws, run_id, revision, relative, *, download=False) -> Response:
+        from ..core.delivery_publication import find_entry, snapshot
+        from ..core.evidence import file_digest
+        from ..core.publication import READ_ERRORS, pin_releases
+
+        def member(entry):
+            _, _, files = snapshot(ws.root, entry, verify=False)
+            path, sha = files[relative]
+            if file_digest(path) != sha:
+                raise FileNotFoundError("已发布交付文件校验失败")
+            return path
+
+        try:
+            entry = find_entry(ws.root, run_id, revision)
+            if not relative.endswith("/bundle.zip"):
+                with pin_releases(ws.root, {}, {}, deliveries=[entry]):
+                    return file_response(member(entry), download=download)
+        except READ_ERRORS:
+            return error_response("场景交付文件不存在或摘要不符", 404)
+
+        def stream(handler):
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(pin_releases(ws.root, {}, {}, deliveries=[entry]))
+                    path = member(entry)
+                    source = stack.enter_context(path.open("rb"))
+                except READ_ERRORS:
+                    handler.send_error(404)
+                    return
+                handler.send_response(200)
+                handler.send_header("Content-Type", "application/zip")
+                handler.send_header("Content-Disposition", 'attachment; filename="bundle.zip"')
+                handler.send_header("Content-Length", str(path.stat().st_size))
+                handler.send_header("Cache-Control", "no-cache")
+                handler.end_headers()
+                shutil.copyfileobj(source, handler.wfile, length=1024 * 1024)
+
+        return Response(stream=stream)
+
+    def ws_bundle(self, ctx) -> Response:
+        ws = self.workspace(ctx.params["name"])
+        run_id = ctx.query.get("run_id", "")
+        return self._delivery_file(ws, run_id, ctx.query.get("revision"), f"deliveries/{run_id}/bundle.zip",
+                                   download=True)
+
+    def _workspace_file(self, ctx, *, download=False) -> Response:
+        from ..core.publication import READ_ERRORS, open_report, published_file
+
         try:
             ws = self.workspace(ctx.params["name"])
-            target = safe_join(ws.root, unquote(ctx.params.get("path", "")))
-        except (FileNotFoundError, PermissionError) as exc:
+            relative = unquote(ctx.params.get("path", ""))
+            if relative.startswith("deliveries/"):
+                return self._delivery_file(ws, relative.split("/")[1], ctx.query.get("revision"), relative,
+                                           download=download)
+            if sha := ctx.query.get("release"):
+                with open_report(ws.root, sha) as snapshot:
+                    if snapshot and relative in snapshot[2]:
+                        return file_response(snapshot[2][relative][0], download=download)
+                return error_response("报告工件不存在", 404)
+            target = published_file(ws.root, relative)
+            if target is None:
+                return error_response("文件不存在", 404)
+            if target.name == "manifest.json" and target.parent == ws.root:
+                return manifest_response(target, download=download)
+            return file_response(target, download=download)
+        except READ_ERRORS as exc:
             return error_response(str(exc), 404)
-        return file_response(target)
+
+    def ws_file(self, ctx) -> Response:
+        return self._workspace_file(ctx)
 
     def ws_download(self, ctx) -> Response:
-        try:
-            ws = self.workspace(ctx.params["name"])
-            target = safe_join(ws.root, unquote(ctx.params.get("path", "")))
-        except (FileNotFoundError, PermissionError) as exc:
-            return error_response(str(exc), 404)
-        return file_response(target, download=True)
+        return self._workspace_file(ctx, download=True)
 
     def ws_zip(self, ctx) -> Response:
         try:
@@ -502,8 +685,8 @@ class Api:
             return error_response(str(exc), 404)
         dest = ws.root / f"{ws.root.name}.zip"
         try:
-            export_zip(ws, dest)
-        except OSError as exc:
+            export_zip(ws, dest, migrate_v1=ctx.query.get("migrate_v1") == "1")
+        except (OSError, PipelineError) as exc:
             return error_response(f"打包失败：{exc}")
         return file_response(dest, download=True, content_type="application/zip")
 
@@ -536,6 +719,10 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/api/settings", "settings_get"),
     ("POST", "/api/settings", "settings_save"),
     ("GET", "/api/templates", "templates"),
+    ("POST", "/api/templates", "template_save"),
+    ("GET", "/api/templates/{id}", "template_get"),
+    ("POST", "/api/templates/{id}", "template_save"),
+    ("DELETE", "/api/templates/{id}", "template_delete"),
     ("GET", "/api/media", "media_info"),
     ("POST", "/api/ocr/preview", "ocr_preview"),
     ("POST", "/api/llm/test", "llm_test"),
@@ -554,5 +741,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/api/ws/{name}/download/{path}", "ws_download"),
     ("GET", "/api/ws/{name}/list/{sub}", "ws_list_dir"),
     ("GET", "/api/ws/{name}/zip", "ws_zip"),
+    ("GET", "/api/ws/{name}/bundle", "ws_bundle"),
+    ("POST", "/api/ws/{name}/deliveries/{run_id}/retry", "delivery_retry"),
     ("DELETE", "/api/ws/{name}", "ws_delete"),
 ]

@@ -1,0 +1,17 @@
+{
+  "id": "creator",
+  "version": "1.0",
+  "name": "知识创作与编辑",
+  "base_template": "general_markdown",
+  "compatible_templates": ["general_markdown"],
+  "default_export": {
+    "primary": "lesson.md",
+    "files": ["lesson.md", "bundle.zip"]
+  },
+  "allowed_exports": {
+    "markdown": {"primary": "lesson.md", "files": ["lesson.md"]},
+    "bundle": {"primary": "bundle.zip", "files": ["lesson.md", "bundle.zip"]}
+  },
+  "prompt": "按导语、观点与论证、有据的例证及收束组织稿件，保留限定语，区分观点和事实来源。",
+  "missing_evidence": "直接引语须有可核原句，否则写有出处的转述。没有独立案例时沿用已知论证。纯口播允许零图。"
+}

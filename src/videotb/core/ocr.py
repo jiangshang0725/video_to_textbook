@@ -99,7 +99,7 @@ def _windows_langs() -> list[str]:
 # ---------------------------------------------------------------- 具体后端
 
 
-def _ocr_windows(image: Path, lang: str = "") -> tuple[list[str], str]:
+def _ocr_windows(image: Path, lang: str = "") -> tuple[list[dict], str]:
     # Windows OCR 要求绝对路径 + 反斜杠，相对路径或正斜杠会报 E_INVALIDARG
     image_path = Path(image).resolve()
     cmd = [str(_WIN_PS), "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -111,32 +111,40 @@ def _ocr_windows(image: Path, lang: str = "") -> tuple[list[str], str]:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     raw = (proc.stdout or "").strip()
-    if not raw:
+    if proc.returncode or not raw:
         raise RuntimeError((proc.stderr or "Windows OCR 没有输出").strip()[:200])
     data = json.loads(raw.splitlines()[-1])
     if not data.get("ok"):
         raise RuntimeError(str(data.get("error") or "Windows OCR 失败")[:200])
-    return [normalize(ln) for ln in data.get("lines") or [] if normalize(ln)], str(data.get("lang") or "")
+    return [{"text": ln} for ln in data.get("lines") or []], str(data.get("lang") or "")
 
 
-def _ocr_rapidocr(image: Path, lang: str = "") -> tuple[list[str], str]:
-    from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
-
-    engine = RapidOCR()
-    result, _ = engine(str(image))
-    lines = [normalize(item[1]) for item in (result or []) if len(item) > 1]
-    return [ln for ln in lines if ln], "rapidocr"
+_RAPID_ENGINE = None
 
 
-def _ocr_tesseract(image: Path, lang: str = "") -> tuple[list[str], str]:
+def _ocr_rapidocr(image: Path, lang: str = "") -> tuple[list[dict], str]:
+    global _RAPID_ENGINE
+    if _RAPID_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+
+        _RAPID_ENGINE = RapidOCR()
+    result, _ = _RAPID_ENGINE(str(image))
+    lines = [{"text": item[1], "polygon": [[max(0.0, float(x)), max(0.0, float(y))]
+                                           for x, y in item[0]], "score": float(item[2])}
+             for item in (result or [])]
+    return lines, ""
+
+
+def _ocr_tesseract(image: Path, lang: str = "") -> tuple[list[dict], str]:
     langs = lang or "chi_sim+eng"
     proc = subprocess.run(
         ["tesseract", str(image), "stdout", "-l", langs],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    lines = [normalize(ln) for ln in (proc.stdout or "").splitlines()]
-    return [ln for ln in lines if ln], langs
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or "Tesseract failed").strip()[:200])
+    return [{"text": ln} for ln in (proc.stdout or "").splitlines()], langs
 
 
 # ---------------------------------------------------------------- 对外接口
@@ -162,14 +170,16 @@ def ocr_image(image: Path, *, engine: str = "auto", lang: str = "") -> dict:
                 lines, used = _ocr_tesseract(image, lang)
             else:
                 continue
-            text = " ".join(lines).strip()
-            return {"ok": True, "text": text, "lines": lines, "engine": used,
+            normalized = [text for line in lines if (text := normalize(line["text"]))]
+            text = " ".join(normalized).strip()
+            return {"ok": True, "text": text, "lines": normalized, "engine": used or name,
+                    "raw_lines": lines, "backend": name, "language": used or None,
                     "ms": int((time.time() - started) * 1000), "error": ""}
         except Exception as exc:  # noqa: BLE001 - 后端坏了就换下一个
             last_error = f"{name}: {type(exc).__name__}: {exc}"
             continue
 
-    return {"ok": False, "text": "", "lines": [], "engine": "", 
+    return {"ok": False, "text": "", "lines": [], "engine": "",
             "ms": int((time.time() - started) * 1000), "error": last_error[:200]}
 
 
@@ -225,17 +235,144 @@ def ocr_frames(
             used_engine = used_engine or "cache"
             continue
         text = ""
+        ok = False
         try:
             result = ocr_image(frames_dir / name, engine=engine, lang=lang)
-            text = (result.get("text") or "")[:max_chars]
+            ok = bool(result.get("ok"))
+            text = (result.get("text") or "")[:max_chars] if ok else ""
             if result.get("engine") and not used_engine:
                 used_engine = str(result["engine"])
+            if not ok and report:
+                report("ocr", i / total,
+                       f"OCR 后端失败 {name}: {result.get('error') or '未知错误'}（不缓存，下次重试）")
         except Exception as exc:  # noqa: BLE001
             if report:
                 report("ocr", i / total, f"OCR 失败 {name}: {exc}")
-        write_cache(frames_dir, name, text)
+        if ok:
+            write_cache(frames_dir, name, text)
         out[name] = text
-        if report:
+        if report and ok:
             preview = text[:40] or "（无文字）"
             report("ocr", i / total, f"OCR {i}/{total} · {name} · {preview}")
     return out, used_engine
+
+
+def evidence_for_frames(pub, frames, *, enabled, engine="auto", lang="", report=None) -> dict:
+    """Recognize each image digest once and keep the backend's raw lines."""
+    import platform
+    import sys
+
+    from .evidence import OCR_FIELDS, canonical, digest, file_digest, stage_record
+    from .preprocess import load_stage, store_stage, version_of
+
+    def backend_config(name):
+        if name == "windows":
+            # Resolve the profile language before caching an automatic language selection.
+            actual = lang
+            try:
+                cmd = [str(_WIN_PS), "-NoProfile", "-Command",
+                       "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
+                       "[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages().RecognizerLanguage.LanguageTag"]
+                if not actual:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    actual = proc.stdout.strip() if proc.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                pass
+            version = f"{platform.version()}:{file_digest(_SCRIPT)}" if sys.platform == "win32" else None
+            return version, actual or None
+        if name == "rapidocr":
+            return version_of("rapidocr-onnxruntime"), None
+        if name == "tesseract":
+            import shutil
+
+            executable = shutil.which("tesseract")
+            language = lang or "chi_sim+eng"
+            try:
+                proc = subprocess.run([executable, "--list-langs"], capture_output=True, text=True,
+                                      timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                match = re.search(r' in "([^"]+)"', proc.stdout)
+                if match and proc.returncode == 0:
+                    from .evidence import hash_record
+
+                    data = [file_digest(Path(match[1]) / f"{code}.traineddata") for code in language.split("+")]
+                    return hash_record("tesseract", file_digest(Path(executable)), data), language
+            except (OSError, subprocess.SubprocessError, TypeError):
+                pass
+            return None, language
+        return None, lang or None
+
+    def result(status, backend=None, lines=None, error=None):
+        return dict(zip(OCR_FIELDS, (status, backend, lines,
+                                     "\n".join(line["text"] for line in lines) if lines is not None else None,
+                                     error)))
+
+    if not frames:
+        return {}
+    available = available_engines() if enabled else []
+    backends = available if engine == "auto" else [name for name in available if name == engine]
+    configs = {name: backend_config(name) for name in backends}
+    published_stages = {s["fingerprint"]: s for s in pub.previous.get("processing", [])
+                        if s["stage"] == "ocr" and s["status"] == "ok"}
+    published_frames = {f["sha256"]: f for f in pub.previous.get("frames", [])}
+    out = {}
+    by_digest = {}
+    for i, path in enumerate(frames, 1):
+        from .evidence import check_cancelled
+
+        check_cancelled(pub.cancelled)
+        sha = file_digest(path)
+        if sha in by_digest:
+            out[path.name] = by_digest[sha]
+            continue
+        stage = stage_record("ocr", sha, "videotb", "1", {"enabled": enabled}, [sha],
+                             status="unavailable" if enabled else "disabled")
+        ocr = result("unavailable", error="backend_missing") if enabled else result("disabled")
+        for name, (version, language) in configs.items():
+            params = dict(engine=name, language=language, options={})
+            stage = stage_record("ocr", sha, name, version, params, [sha], requested={"engine": engine})
+            cacheable = name != "windows" or language is not None
+            hit = load_stage(pub, stage, reusable=cacheable)
+            if hit:
+                saved, ocr, _ = hit
+                stage = {**stage, "output_sha256": saved["output_sha256"]}
+                break
+            saved = published_stages.get(stage["fingerprint"])
+            if version and cacheable and saved and sha in published_frames:
+                raw = {key: published_frames[sha][key] for key in OCR_FIELDS}
+                if digest(canonical(raw)) == saved["output_sha256"]:
+                    ocr = raw
+                    stage = {**stage, "output_sha256": saved["output_sha256"]}
+                    break
+            observed = ocr_image(path, engine=name, lang=language or "")
+            backend = {"name": name, "version": version, "language": observed.get("language")}
+            if observed["ok"]:
+                lines = observed.get("raw_lines")
+                if lines is None:
+                    lines = [{"text": line} for line in observed["lines"]]
+                ocr = result("ok", backend, lines) if any(line["text"].strip() for line in lines) else (
+                    result("empty", backend, []))
+                # If the backend chose a different language, record it and decline reuse under the request.
+                if backend["language"] != language:
+                    params = {**params, "language": backend["language"]}
+                    stage = stage_record("ocr", sha, name, version, params, [sha], requested={"engine": engine})
+                    cacheable = False
+                stage = store_stage(pub, stage, ocr, reusable=cacheable)
+                break
+            ocr = result("failed", backend, error="recognition_failed")
+            stage = {**stage, "status": "failed"}
+        if enabled and ocr["ocr_status"] not in ("ok", "empty"):
+            old = read_cache(path.parent, path.name)
+            if old is not None:
+                ocr = {**result("legacy_partial"), "legacy_ocr_excerpt": old}
+        pub.stages.append(stage)
+        out[path.name] = by_digest[sha] = ocr
+        if report:
+            report("ocr", i / len(frames), f"OCR {i}/{len(frames)} · {path.name} · {ocr['ocr_status']}")
+    return out
+
+
+def display_ocr(raw: dict, limit: int) -> str:
+    if raw["ocr_status"] == "legacy_partial":
+        return raw.get("legacy_ocr_excerpt", "")[:limit]
+    return " ".join(text for line in raw.get("ocr_lines") or [] if (text := normalize(line["text"])))[:limit]

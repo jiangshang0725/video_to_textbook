@@ -9,32 +9,39 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 from ..config import find_ffmpeg
-from . import PipelineError, ReportFn
+from . import Cancelled, PipelineError, ReportFn
 
 _CREATE_NO_WINDOW = 0x08000000  # subprocess.CREATE_NO_WINDOW，避免 Windows 弹黑框
 
 
-def _run(cmd: list[str], *, desc: str) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], *, desc: str, cancelled=None) -> subprocess.CompletedProcess:
     kwargs: dict = {}
     if hasattr(subprocess, "CREATE_NO_WINDOW"):
         kwargs["creationflags"] = _CREATE_NO_WINDOW
-    proc = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="ignore",
-        **kwargs,
-    )
+    with tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_file, **kwargs)
+        while proc.poll() is None:
+            if cancelled is not None and cancelled():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise Cancelled(f"{desc}被取消")
+            time.sleep(0.1)
+        err_file.seek(0)
+        stderr = err_file.read().decode("utf-8", errors="ignore")
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-6:]
+        tail = stderr.strip().splitlines()[-6:]
         raise PipelineError(f"{desc}失败：" + " / ".join(tail))
-    return proc
+    return subprocess.CompletedProcess(cmd, proc.returncode, "", stderr)
 
 
 def probe_video(video: Path, ffmpeg: Path | None = None) -> dict:
@@ -80,6 +87,8 @@ def probe_video(video: Path, ffmpeg: Path | None = None) -> dict:
                         break
         if "Audio:" in line:
             has_audio = True
+    if not has_video and not has_audio:
+        raise PipelineError(f"文件没有可识别的视频或音轨：{video}")
     return {
         "path": str(video),
         "name": video.name,
@@ -94,7 +103,7 @@ def probe_video(video: Path, ffmpeg: Path | None = None) -> dict:
 
 
 def extract_audio(video: Path, audio_path: Path, *, report: ReportFn | None = None,
-                  ffmpeg: Path | None = None) -> Path:
+                  ffmpeg: Path | None = None, cancelled=None) -> Path:
     """抽取 16k 单声道 wav。"""
     ff = ffmpeg or find_ffmpeg()
     if ff is None:
@@ -102,11 +111,18 @@ def extract_audio(video: Path, audio_path: Path, *, report: ReportFn | None = No
     audio_path.parent.mkdir(parents=True, exist_ok=True)
     if report:
         report("audio", 0.02, f"抽取音频 → {audio_path.name}")
-    _run(
-        [str(ff), "-y", "-i", str(video), "-vn", "-acodec", "pcm_s16le",
-         "-ar", "16000", "-ac", "1", str(audio_path)],
-        desc="抽取音频",
-    )
+    part = audio_path.with_name(audio_path.stem + ".part.wav")
+    try:
+        _run(
+            [str(ff), "-y", "-i", str(video), "-vn", "-acodec", "pcm_s16le",
+             "-ar", "16000", "-ac", "1", str(part)],
+            desc="抽取音频", cancelled=cancelled,
+        )
+        if not part.exists() or part.stat().st_size <= 44:
+            raise PipelineError(f"音频没有生成：{audio_path}")
+        os.replace(part, audio_path)
+    finally:
+        part.unlink(missing_ok=True)
     if not audio_path.exists():
         raise PipelineError(f"音频没有生成：{audio_path}")
     if report:

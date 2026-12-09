@@ -14,16 +14,18 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import PipelineError, ReportFn
+from . import Cancelled, PipelineError, ReportFn
 
 VIDEO_EXTS = {".mp4", ".mkv", ".flv", ".mov", ".webm", ".avi", ".m4v", ".ts", ".m4s"}
 STREAM_EXTS = {".m3u8", ".mpd"}
@@ -120,14 +122,15 @@ def _download_direct(url: str, dest_dir: Path, *, report: ReportFn | None,
         index += 1
 
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": url})
+    part = target.with_name(target.name + ".part")
     try:
         with urllib.request.urlopen(req, timeout=60) as res:
             total = int(res.headers.get("Content-Length") or 0)
             done = 0
-            with target.open("wb") as fh:
+            with part.open("wb") as fh:
                 while True:
                     if cancelled is not None and cancelled():
-                        raise PipelineError("下载被取消")
+                        raise Cancelled("下载被取消")
                     chunk = res.read(1024 * 256)
                     if not chunk:
                         break
@@ -138,11 +141,19 @@ def _download_direct(url: str, dest_dir: Path, *, report: ReportFn | None,
                         report("download", min(0.98, frac),
                                f"下载 {done / 1048576:.1f}"
                                + (f"/{total / 1048576:.1f}" if total else "") + " MB")
+        if done <= 0:
+            raise PipelineError("下载失败：服务器返回空文件")
+        if total and done != total:
+            raise PipelineError(f"下载不完整：收到 {done}/{total} 字节")
+        os.replace(part, target)
     except urllib.error.HTTPError as exc:
-        target.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
         raise PipelineError(f"下载失败：HTTP {exc.code}（{url[:80]}）") from exc
+    except Cancelled:
+        part.unlink(missing_ok=True)
+        raise
     except Exception:
-        target.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
         raise
     return {"path": str(target), "title": title or target.stem,
             "backend": "urllib", "size": target.stat().st_size}
@@ -159,7 +170,7 @@ def _download_with_module(url: str, dest_dir: Path, *, report: ReportFn | None,
 
     def hook(data: dict) -> None:
         if cancelled is not None and cancelled():
-            raise PipelineError("下载被取消")
+            raise Cancelled("下载被取消")
         if not report:
             return
         status = data.get("status")
@@ -191,9 +202,13 @@ def _download_with_module(url: str, dest_dir: Path, *, report: ReportFn | None,
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             path = Path(ydl.prepare_filename(info))
+    except Cancelled:
+        raise
     except PipelineError:
         raise
     except Exception as exc:  # noqa: BLE001
+        if cancelled is not None and cancelled():
+            raise Cancelled("下载被取消") from exc
         raise PipelineError(f"yt-dlp 下载失败：{str(exc)[:200]}") from exc
 
     if not path.exists():                       # 合并后扩展名可能变了
@@ -235,7 +250,11 @@ def _download_with_exe(url: str, exe: str, dest_dir: Path, *, report: ReportFn |
         lines.append(line)
         if cancelled is not None and cancelled():
             proc.kill()
-            raise PipelineError("下载被取消")
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise Cancelled("下载被取消")
         match = PCT.search(line)
         if match and report:
             report("download", min(0.98, float(match.group(1)) / 100), f"下载 {match.group(1)}%")
@@ -266,7 +285,21 @@ def _download_with_ffmpeg(url: str, ffmpeg: str, dest_dir: Path, *, report: Repo
         report("download", 0.05, "用 ffmpeg 拉流…")
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-headers", f"User-Agent: {UA}\r\n",
            "-i", url, "-c", "copy", str(target)]
-    code = subprocess.call(cmd)
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise PipelineError(f"启动 ffmpeg 失败：{exc}") from exc
+    while proc.poll() is None:
+        if cancelled is not None and cancelled():
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            target.unlink(missing_ok=True)
+            raise Cancelled("下载被取消")
+        time.sleep(0.2)
+    code = proc.returncode
     if code != 0 or not target.exists():
         target.unlink(missing_ok=True)
         raise PipelineError("ffmpeg 拉流失败（m3u8/mpd 可能受防盗链限制）")

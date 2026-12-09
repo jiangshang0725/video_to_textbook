@@ -11,12 +11,13 @@ import threading
 import time
 import traceback
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..config import API_KEY_MASK, Settings
 from ..core import Cancelled, PipelineError
-from ..core.pipeline import STAGE_LABELS, run as run_pipeline
+from ..core.pipeline import STAGE_LABELS, mark_status, run as run_pipeline, validate_report_config
+from ..core.presets import DeliveryPlan
 
 MAX_LOG_LINES = 4000
 
@@ -51,10 +52,12 @@ class Job:
     done_stages: set[str] = field(default_factory=set)
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     thread: threading.Thread | None = field(default=None, repr=False)
+    _next_seq: int = field(default=1, repr=False)
 
     # ---------------------------------------------------- 日志
     def log(self, level: str, msg: str) -> None:
-        self.logs.append(LogLine(len(self.logs) + 1, time.time(), level, msg))
+        self.logs.append(LogLine(self._next_seq, time.time(), level, msg))
+        self._next_seq += 1
         if len(self.logs) > MAX_LOG_LINES:
             del self.logs[: len(self.logs) - MAX_LOG_LINES]
         self.message = msg
@@ -87,8 +90,9 @@ class Job:
             "result": self.result,
             "error": self.error,
             "done_stages": sorted(self.done_stages),
-            "params": {k: v for k, v in self.params.items() if k not in ("ffmpeg",)},
-            "log_count": len(self.logs),
+            "params": {k: v for k, v in self.params.items()
+                       if k not in ("ffmpeg", "api_key")},
+            "log_count": self._next_seq - 1,
             "logs": [line.to_dict() for line in self.logs if line.seq > since],
             "finished": self.status in ("done", "error", "canceled"),
         }
@@ -127,16 +131,27 @@ class JobManager:
         return None
 
     # ---------------------------------------------------- 创建
-    def start(self, settings: Settings, action: str = "full") -> Job:
-        busy = self.running()
-        if busy is not None:
-            raise RuntimeError(f"已有任务在跑（{busy.id}），请等它结束或先取消")
-
-        job = Job(id=uuid.uuid4().hex[:12], action=action, params=settings.to_dict())
+    def start(self, settings: Settings, action: str = "full", *,
+              delivery_plan: tuple[DeliveryPlan, ...] | None = None, retry: dict | None = None) -> Job:
+        settings = replace(settings)
+        if delivery_plan is None:
+            delivery_plan = validate_report_config(settings, action)
+        # “查空位 + 占用”必须在同一把锁内完成，否则两个并发请求会同时通过。
         with self._lock:
+            busy = next((j for j in self._jobs.values()
+                         if j.status in ("queued", "running")), None)
+            if busy is not None:
+                raise RuntimeError(f"已有任务在跑（{busy.id}），请等它结束或先取消")
+            params = settings.redacted_dict()
+            params["audience_preset"] = [item.audience_preset for item in delivery_plan]
+            params["delivery_plan"] = [item.to_dict() for item in delivery_plan]
+            if retry:
+                params["retry_run_id"] = retry["run_id"]
+            job = Job(id=uuid.uuid4().hex[:12], action=action, params=params)
             self._jobs[job.id] = job
         self._trim()
-        thread = threading.Thread(target=self._work, args=(job, settings), name=f"job-{job.id}", daemon=True)
+        thread = threading.Thread(target=self._work, args=(job, settings, delivery_plan, retry),
+                                  name=f"job-{job.id}", daemon=True)
         job.thread = thread
         thread.start()
         return job
@@ -150,18 +165,45 @@ class JobManager:
         return True
 
     # ---------------------------------------------------- 执行
-    def _work(self, job: Job, settings: Settings) -> None:
+    def _work(self, job: Job, settings: Settings, delivery_plan: tuple[DeliveryPlan, ...],
+              retry: dict | None = None) -> None:
         job.status = "running"
         job.started = time.time()
         job.log("info", f"开始任务 {job.id} · action={job.action}")
         job.log("info", f"输出目录：{settings.out_dir()}")
         try:
-            result = run_pipeline(
-                settings,
-                action=job.action,
-                report=job.report,
-                cancelled=job.cancel_event.is_set,
-            )
+            if retry:
+                from ..core.delivery_publication import retry_delivery
+                from ..core.llm import LLMClient
+                from ..core.workspace import Workspace
+
+                llm = None if settings.report_offline else LLMClient(settings.llm())
+                result = retry_delivery(Workspace(settings.out_dir()), retry,
+                                        dict(report=job.report, cancelled=job.cancel_event.is_set, llm=llm))
+            else:
+                result = run_pipeline(settings, action=job.action, report=job.report,
+                                      cancelled=job.cancel_event.is_set, delivery_plan=delivery_plan)
+            if (result.get("report") or {}).get("canceled"):
+                job.result = result
+                job.status = "canceled"
+                job.log("warn", "任务已取消，已发布场景仍可打开")
+                return
+            if result.get("report_skipped"):
+                job.result = result
+                job.status = "error"
+                job.error = f"报告阶段失败：{result['report_skipped']}"
+                job.log("error", job.error)
+                mark_status(settings, "error", error=job.error)
+                return
+            validation = (result.get("validation") or
+                          (result.get("report") or {}).get("validation") or {})
+            if validation.get("passed") is False:
+                job.result = result
+                job.status = "error"
+                job.error = "报告校验未通过：" + "；".join((validation.get("errors") or [])[:3])
+                job.log("error", job.error)
+                mark_status(settings, "error", error=job.error)
+                return
             job.result = result
             job.status = "done"
             job.progress = 1.0
@@ -175,16 +217,19 @@ class JobManager:
         except Cancelled:
             job.status = "canceled"
             job.log("warn", "任务已取消")
+            mark_status(settings, "canceled", error="任务已取消")
         except PipelineError as exc:
             job.status = "error"
             job.error = str(exc)
             job.log("error", str(exc))
+            mark_status(settings, "error", error=job.error)
         except Exception as exc:  # noqa: BLE001 - 作业线程不能静默死掉
             job.status = "error"
             job.error = f"{type(exc).__name__}: {exc}"
             job.log("error", job.error)
             for line in traceback.format_exc().splitlines()[-8:]:
                 job.log("error", line)
+            mark_status(settings, "error", error=job.error)
         finally:
             job.ended = time.time()
             if job.status == "done":
@@ -230,6 +275,14 @@ def merge_settings(current: Settings, incoming: dict) -> Settings:
     """合并前端提交的配置；密钥回传的是掩码时保留原值。"""
     incoming = dict(incoming or {})
     key = incoming.get("api_key")
-    if key is None or key in (API_KEY_MASK, "***", ""):
+    masked = key is None or key in (API_KEY_MASK, "***", "")
+    if masked:
         incoming.pop("api_key", None)
+    # 切换 API 地址/服务时，绝不能把旧 Key 自动带给新地址。
+    old_target = (current.api_provider, current.api_base_effective())
+    new_provider = str(incoming.get("api_provider", current.api_provider) or "")
+    new_base = str(incoming.get("api_base", current.api_base) or "").rstrip("/")
+    if masked and (new_provider != old_target[0] or
+                   (new_base and new_base != old_target[1])):
+        incoming["api_key"] = ""
     return Settings.from_dict({**current.to_dict(), **incoming})

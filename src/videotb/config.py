@@ -10,16 +10,21 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 def project_root() -> Path:
-    """项目根目录：src/videotb/config.py -> 上三级。"""
-    return Path(__file__).resolve().parents[2]
+    """项目根目录：源码运行时是仓库根；安装后可显式用 VIDEOTB_PROJECT_ROOT。"""
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "app.py").exists() or (candidate / "templates").is_dir():
+        return candidate
+    return Path(os.environ.get("VIDEOTB_PROJECT_ROOT") or Path.cwd()).expanduser().resolve()
 
 
 def _clamp(value, low: int, high: int, fallback: int) -> int:
@@ -47,7 +52,7 @@ MEDIA_MODES = ("off", "ocr", "vision")
 MEDIA_LABELS = {
     "off": "只用文本（模型看不到画面）",
     "ocr": "OCR 画面文字（本地免费，推荐）",
-    "vision": "多模态看图（需要视觉模型）",
+    "vision": "多模态看图（需要视觉模型，仅 structured 引擎）",
 }
 
 # 界面上的 API 预设：来自 core/providers.py（一个服务多种协议形状，参考 magpie）
@@ -73,6 +78,21 @@ def api_presets() -> dict[str, dict[str, str]]:
 
 
 API_PRESETS: dict[str, dict[str, str]] = api_presets()
+
+
+def is_local_base(base: str) -> bool:
+    """精确判断 API 地址是否为本机/私网，不用子串匹配。"""
+    try:
+        host = (urlparse(base).hostname or "").lower()
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return False
 
 
 def find_ffmpeg(explicit: str | None = None) -> Path | None:
@@ -145,7 +165,8 @@ class Settings:
     api_provider: str = ""            # core/providers.py 里的 id，留空按 base_url 推断
     report_profile: str = "auto"      # auto | tiny | small | medium | large（模型档位）
     api_timeout: int = 180
-    report_template: str = "lecture_document"   # 报告模板（templates/template_registry.json）
+    audience_preset: list[str] = field(default_factory=list)
+    report_template: str = "auto"   # 报告模板（templates/template_registry.json）
     report_engine: str = "doc"        # doc：整篇生成（默认）｜ structured：旧的分段 JSON 拼装
     report_mode: str = "auto"         # auto：按模型档位决定 ｜ paged：逐页写解说再装配 ｜ doc：一次写整篇
     report_export: str = "auto"       # auto | markdown | ipynb | tex
@@ -181,6 +202,11 @@ class Settings:
     _derived: dict = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------
+    def __post_init__(self) -> None:
+        from .core.presets import normalize_audience
+
+        self.audience_preset = normalize_audience(self.audience_preset)
+
     @classmethod
     def from_dict(cls, data: dict) -> "Settings":
         known = {f.name for f in fields(cls) if not f.name.startswith("_")}
@@ -196,23 +222,31 @@ class Settings:
         （模板 id 早就换了），结果素材只留 2 页、模板回退默认，讲义直接退化成「只有音频」。
         这类值不能让它们静默生效。
         """
-        try:
-            from .core.templates import DEFAULT_TEMPLATE, registry  # noqa: PLC0415
+        from .core.presets import REPORT_EXPORTS
 
-            reg = registry()
-            if self.report_template in ("", "auto"):
-                self.report_template = "auto"        # 交给路由按视频类型挑
-            elif reg and self.report_template not in reg:
-                self.report_template = (DEFAULT_TEMPLATE if DEFAULT_TEMPLATE in reg
-                                        else next(iter(reg)))
-        except Exception:  # noqa: BLE001 - 模板目录缺失时不阻断
-            pass
+        if not self.audience_preset:
+            try:
+                from .core.templates import CUSTOM_ID, DEFAULT_TEMPLATE, registry  # noqa: PLC0415
+
+                reg = registry()
+                if self.report_template == "lecture":
+                    self.report_template = "detailed_lecture_notes"
+                if self.report_template in ("", "auto"):
+                    self.report_template = "auto"        # 交给路由按视频类型挑
+                elif isinstance(self.report_template, str) and CUSTOM_ID.fullmatch(self.report_template):
+                    if self.report_template not in reg:
+                        self.report_template = "auto"
+                elif reg and self.report_template not in reg:
+                    self.report_template = (DEFAULT_TEMPLATE if DEFAULT_TEMPLATE in reg
+                                            else next(iter(reg)))
+            except Exception:  # noqa: BLE001 - 模板目录缺失时不阻断
+                pass
+            if self.report_export not in REPORT_EXPORTS:
+                self.report_export = "auto"
         if self.report_engine not in ("doc", "structured"):
             self.report_engine = "doc"
         if self.report_mode not in ("auto", "paged", "doc"):
             self.report_mode = "auto"
-        if self.report_export not in ("auto", "markdown", "ipynb", "tex"):
-            self.report_export = "auto"
         # 0 = 自动（由 autotune 按时长/模型推），其余拉回可用区间
         if self.report_chunk_sec:
             self.report_chunk_sec = _clamp(self.report_chunk_sec, 30, 1800, 180)
@@ -231,6 +265,13 @@ class Settings:
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if not k.startswith("_")}
+
+    def redacted_dict(self) -> dict:
+        """可写入 manifest / API 的配置视图：密钥只保留存在性提示。"""
+        data = self.to_dict()
+        if data.get("api_key"):
+            data["api_key"] = API_KEY_MASK
+        return data
 
     # ------------------------------------------------------------
     def workspace_root_path(self) -> Path:
@@ -288,6 +329,7 @@ class Settings:
             temperature=self.api_temperature,
             max_tokens=self.api_max_tokens,
             timeout=self.api_timeout,
+            retries=3 if self.report_repair else 1,
             wire=self.api_wire,
             provider=self.api_provider,
         )
@@ -318,17 +360,45 @@ class Settings:
     def api_key_effective(self) -> str:
         if self.api_key and self.api_key not in (API_KEY_MASK, "***"):
             return self.api_key
-        for var in ("VIDEOTB_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY",
-                    "ZHIPUAI_API_KEY", "OPENAI_API_KEY"):
-            value = os.environ.get(var)
+        # 只读取当前 provider 对应的环境变量，避免把 DeepSeek 的 Key
+        # 当成 OpenAI/其他服务的凭据发出去。
+        base = self.api_base_effective()
+        try:
+            from .core.providers import PROVIDERS, WIRES, lookup, provider_of  # noqa: PLC0415
+
+            # provider 由实际 base 推断，不能只看配置里的 api_provider：
+            # 否则把 base 换到攻击者地址时仍会读取旧 provider 的环境变量。
+            pid = provider_of(base)
+            if pid:
+                meta = PROVIDERS.get(pid, {})
+                endpoints = [str(meta.get(wire) or "").strip() for wire in WIRES]
+                parsed = urlparse(base)
+                host = (parsed.hostname or "").lower()
+                known_hosts = {(urlparse(item).hostname or "").lower()
+                               for item in endpoints if item}
+                # 外部 provider 只允许 https + 精确主机；不接受任意子域或明文 HTTP。
+                if not is_local_base(base):
+                    if parsed.scheme != "https" or host not in known_hosts:
+                        return ""
+                for var in (meta.get("key_env") or []):
+                    value = os.environ.get(str(var))
+                    if value:
+                        return value
+                # 只有 base 仍等于该 provider 的官方端点时，才信任
+                # magpie providers.json 里保存的订阅 Key。
+                known = {item.rstrip("/") for item in endpoints if item}
+                if base.rstrip("/") in known:
+                    value = lookup(pid).get("key")
+                    if value:
+                        return str(value)
+        except Exception:  # noqa: BLE001 - provider 目录异常不应阻断本地服务
+            pass
+        # 自定义外部地址不自动读取应用级 Key；必须是本机/私网地址，
+        # 或用户显式在配置里填写 Key。
+        if is_local_base(base):
+            value = os.environ.get("VIDEOTB_API_KEY")
             if value:
                 return value
-        if self.api_provider:
-            from .core.providers import lookup  # noqa: PLC0415
-
-            value = lookup(self.api_provider).get("key")
-            if value:
-                return str(value)
         return ""
 
     def api_key_hint(self) -> str:
@@ -345,21 +415,15 @@ class Settings:
 
 DEFAULT_SETTINGS = Settings()
 
-CONFIG_VERSION = 2
-# v1 的默认产物是「逐页流水账」；v2 起统一出讲解文档（分章讲解稿）。
-# 只迁移这几类「讲义/笔记」模板，用户显式选的 tex / ipynb 模板不动。
-LEGACY_LECTURE_TEMPLATES = {
-    "detailed_lecture_notes", "math_derivation_notes", "markdown_lesson",
-    "math_course_markdown", "general_markdown", "politics_course_markdown",
-}
+CONFIG_VERSION = 3
 
 
 def migrate_settings(settings: Settings) -> list[str]:
     """旧配置迁移到当前的产物结构，返回人话说明（空列表 = 没动）。"""
     notes: list[str] = []
-    if settings.report_template in LEGACY_LECTURE_TEMPLATES:
-        settings.report_template = "lecture_document"
-        notes.append("报告模板改为 lecture_document（分章讲解文档，结构见 README）")
+    if settings.report_template == "lecture":
+        settings.report_template = "detailed_lecture_notes"
+        notes.append("旧模板别名 lecture 改为 detailed_lecture_notes")
     return notes
 
 
@@ -370,6 +434,15 @@ def autotune(settings: Settings, duration: float = 0.0) -> list[str]:
     用户显式填了值就不动——CLI 的 ``--fixed-interval 5`` 依然说话算数。
     """
     if not settings.auto_tune:
+        if not settings.fixed_interval:
+            settings.fixed_interval = 10
+        if settings.media_mode == "auto":
+            try:
+                from .core.ocr import available_engines  # noqa: PLC0415
+
+                settings.media_mode = "ocr" if available_engines() else "off"
+            except Exception:  # noqa: BLE001 - OCR 探测失败就退回纯文本
+                settings.media_mode = "off"
         return []
     notes: list[str] = []
     d = float(duration or 0.0)

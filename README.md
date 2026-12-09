@@ -22,6 +22,20 @@ Whisper 转写 → 关键帧抽取 → 字幕与截图按时间对齐成粗稿 �
 
 ## 快速开始
 
+### 使用已有 Python 环境启动
+
+```powershell
+# 在项目根目录执行；也可使用 pixi run ui
+python app.py
+```
+
+新配置默认按内容自动选模板，对齐 `jiangshang0725/video-textbook-agent` 的教材、
+Notebook、LaTeX 和工程目录输出。已有配置保留手动选项；要启用对齐行为，
+在高级设置将模板选为「自动」，导出选为「跟随模板」。
+`lecture_document` 仍可手动选择。CLI 的 `--template auto` 也能覆盖之前保存的模板。
+软件操作手册保持 Markdown 输出，不恢复已下线的 DOCX。
+完整变更、验证结果和限制见 [输出对齐检查记录](docs/output-alignment.md)。
+
 ```bash
 # 0) 环境（已经装过 pixi 的话）
 pixi install
@@ -102,8 +116,9 @@ python app.py run --video "E:\Video\第26讲.mp4" --out 26_output_textbook \
 几个已经踩过的坑，现在都按「不折腾用户」处理：
 
 - **设置随手就存**：改完任意字段都会静默存一次（防抖 700ms），刷新页面不丢；
-  API Key 只存在本地 `.videotb/config.json`，前端永远只显示掩码 `***` 和 `oc_s…joCQ` 这样的提示，
-  输入框留空表示「不改」，不会把已存的清空。
+  API Key 只存在本地 `.videotb/config.json`，前端和浏览器 localStorage 都不保存明文；
+  `manifest.json`、作业快照和 ZIP 中的 Key 会脱敏为 `***`。界面永远只显示掩码和
+  `oc_s…joCQ` 这样的提示，输入框留空表示「不改」，不会把已存的清空。
 - **只跑中间步骤不抢屏**：转写 / 抽帧 / 下载这类动作结束后留在「工作室」，
   只把新工作区选中并提示下一步；只有完整流程、报告才会自动切到预览。
 - **报告跑在选中的工作区上**：界面会把左侧选中的工作区一起提交，输出目录字段填错也不会跑歪；
@@ -291,6 +306,27 @@ CLI 打印、界面结果卡片、`manifest.json` 里都是同一套说法，并
 
 ### 模板（`templates/`，从 `video_textbook_agent/prompts` 整包迁移）
 
+#### 自定义输出模板
+
+打开 Web 界面的「高级 → 报告与导出 → 管理模板」。新建模板或复制一个内置模板，填写名称、输出格式和输出要求。系统提示词可选，Markdown 可额外校验指定章节。保存后会直接选中该模板，之后可在同一入口修改或删除。
+
+用 `{materials_index}` 指定视频素材的位置，用 `{route_result}` 插入分类结果。若省略 `{materials_index}`，应用会自动附上素材。自定义模板使用配置的模型一次成文，具体篇幅、章节布局和配图由模板提示词给出。
+
+自定义模板保存在项目的 `.videotb/templates/`。CLI 用 `videotb templates` 查看模板 ID，然后用 `videotb report <工作区> --template <ID>` 生成。
+
+本地 HTTP API 提供 `GET /api/templates` 列表、`GET /api/templates/{id}` 详情、`POST /api/templates` 新建、`POST /api/templates/{id}` 修改、`DELETE /api/templates/{id}` 删除。新建和修改接受同样的 JSON 字段，修改和删除仅适用于自定义模板。
+
+```json
+{
+  "name": "考前讲义",
+  "description": "提炼关键知识和易错点",
+  "export_type": "markdown",
+  "system_prompt": "你是一名课程编辑。",
+  "user_prompt": "根据以下素材写讲义，包含知识点和易错点两节。\n\n{materials_index}",
+  "required_sections": ["知识点", "易错点"]
+}
+```
+
 `template_registry.json` 把 `template_id` 映射到 YAML、导出类型、适用视频类型；
 每个 YAML 原样保留参考项目的 `system_prompt` / `user_prompt`（含 `{route_result}`
 `{materials_index}` `{validation_report}` 占位符），校验用的 `required_sections` 放在
@@ -415,7 +451,9 @@ python app.py report BV16HWa6DEsq_output --offline --media ocr
 | 「这张图在表达什么」 | 大多不需要 | 文本模型读 OCR 文本就能写图注 |
 | 纯图形（箭头走向、曲线趋势、无字截图） | 需要 | 只有这档才值得发图 |
 
-`--media off|ocr|vision` 三档，默认 `ocr`。OCR 后端自动探测：Windows 自带
+`--media off|ocr|vision` 三档；默认 `auto`，启动时按可用后端落成 `ocr` 或 `off`。
+`vision` 目前只在 `--engine structured` 下真正把截图发给多模态模型；默认 `doc`/讲解文档
+引擎下请使用 `ocr`。OCR 后端自动探测：Windows 自带
 `Windows.Media.Ocr`（经 PowerShell 调用，零依赖）→ `rapidocr` → `tesseract`；
 结果缓存在 `frames/_ocr/<帧名>.txt`。灯箱里点「读画面文字」可以单帧验证：
 
@@ -563,8 +601,9 @@ POST   /api/browse  /api/probe           目录浏览、视频探测
 界面上的改动会落到 `.videotb/config.json`（已 gitignore），CLI 读同一份。
 ffmpeg 按 **配置 → PATH → Windows 常见安装位置** 三级探测，不再写死绝对路径。
 
-API 密钥三种来源，优先级从高到低：配置文件里的 `api_key` → `VIDEOTB_API_KEY` →
-`DEEPSEEK_API_KEY` / `MOONSHOT_API_KEY` / `ZHIPUAI_API_KEY` / `OPENAI_API_KEY`。
+API 密钥来源，优先级从高到低：配置文件里的 `api_key` → 当前 provider 对应的
+环境变量（如 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY`）→ `VIDEOTB_API_KEY`。
+不会把某个厂商的 Key 自动发给另一个厂商；切换地址/服务时旧 Key 会被清空。
 接口只回 `abcd…wxyz` 形式的提示；前端提交 `***` 或空值时后端保留原密钥。
 
 ## 开发
@@ -577,6 +616,7 @@ python tools/mock_llm.py --port 8899  # 可选：单独起 mock 大模型
 python tools/smoke_test.py            # 端到端：起作业→SSE→产物→报告→接口→越权
 python tools/functional_test.py       # 离线功能测试：14 个模块 130+ 断言（不用 GPU、不联网）
 python tools/api_test.py              # 接口测试：临时端口起真服务，逐个打接口（不占 8765）
+python tools/test_regressions.py      # 安全/一致性：脱敏、路径、CORS、截断下载、VTT、旧 PDF
 python tools/test_fixes.py            # 纯离线回归：tex 落盘 / 错误信息 / 档位 / 工作区过滤
 ```
 
@@ -615,7 +655,9 @@ router / package / generate / validate / pipeline / workspace / jobs / cli / doc
 - 单次生成受输出 token 限制（讲解文档每章 600~1600 token，逐页模式每页 420 token）。
 - Windows OCR 走 `win_ocr.ps1`（子进程 + 管道读 stdout）：在限制管道/沙箱的环境里会静默返回空文本，
   表现为「画面文字一栏全空、讲义只剩音频」——换个普通终端跑即可。
-- 界面是单用户本地工具，没有鉴权，别把 `--host` 指到公网。
+- 界面是单用户本地工具，默认只允许 loopback；跨站 API 请求会被拒绝。
+  非本机 `--host` 默认拒绝启动，确需局域网访问须显式设置 `VIDEOTB_ALLOW_REMOTE=1`
+  并自行加反向代理认证；不要把端口直接暴露到公网。
 - **DOCX 导出已下线**：产物只有 Markdown / LaTeX+PDF / Notebook / 工程树四类
   （界面、`/api/ws/{name}/docx`、`--action docx`、`md2docx` 子命令都已移除）。
   历史工作区里已有的 `.docx` 不会被删，仍可在「文件」页下载。

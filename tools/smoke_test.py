@@ -487,7 +487,7 @@ def _run() -> int:
         if started.get("ok"):
             soft = stream_job(started["job"]["id"])
             manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-            check("auto_report 降级", soft.get("status") == "done",
+            check("auto_report 报告失败可见", soft.get("status") == "error",
                   f"{soft.get('status')} · skipped={'report_skipped' in manifest}")
         else:
             check("auto_report 降级", False, started.get("error", ""))

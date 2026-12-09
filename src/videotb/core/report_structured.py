@@ -859,6 +859,7 @@ def generate_report(
     vision_frames: int = 2,
     ocr_max_chars: int = 600,
     frame_dedupe: bool = True,
+    projection: dict | None = None,
     report: ReportFn | None = None,
     cancelled=None,
 ) -> dict:
@@ -881,15 +882,16 @@ def generate_report(
                 return str(candidate).strip()
         return "未命名报告"
 
+    projection = projection or {}
     meta = {
         "title": _pick_title(),
-        "video": video or ws.manifest().get("video", ""),
+        "video": projection.get("video_path", "") if projection else video or ws.manifest().get("video", ""),
         "video_url": video_url or ws.manifest().get("video_url", ""),
-        "workspace": ws.root.name,
+        "workspace": projection.get("workspace", ws.name),
         "frames": len(frames),
         "frames_dir": str(ws.frames_dir),
-        "duration_text": hhmmss(duration) if duration else "",
-        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "duration_text": projection.get("duration_text") or (hhmmss(duration) if duration else ""),
+        "generated_at": projection.get("generated_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
         "chunk_sec": chunk_sec,
         "template": template.id,
         "media_mode": media_mode,
@@ -902,7 +904,7 @@ def generate_report(
             report("report", max(0.0, min(1.0, frac)), msg)
 
     if srt is None:
-        raise PipelineError("工作区里没有 .srt 字幕，无法分段（先跑转写）")
+        raise PipelineError("工作区里没有带时间轴的字幕（.srt/.vtt/.json），无法分段（先跑转写）")
 
     segments = parse_srt(srt)
     chunks = plan_chunks(segments, frames, chunk_sec=chunk_sec, max_chunks=max_chunks)
@@ -924,11 +926,20 @@ def generate_report(
             pool.extend(items)
         say(0.04, f"画面：{len(pool)} 张候选截图（去重后），开始读画面文字…")
         try:
-            media.ocr, used_engine = ocr_frames(
-                pool, ws.frames_dir, engine=ocr_engine, max_chars=ocr_max_chars,
-                report=lambda _stage, frac, msg: say(0.04 + 0.26 * frac, msg),
-                cancelled=cancelled,
-            )
+            if ws.publication and ws.publication.ocr:
+                from .ocr import display_ocr
+
+                records = ws.publication.ocr
+                media.ocr = {item["name"]: display_ocr(records[item["name"]], ocr_max_chars)
+                             for item in pool if item["name"] in records}
+                used_engine = next((r["ocr_backend"]["name"] for r in records.values()
+                                    if r["ocr_status"] in ("ok", "empty")), "")
+            else:
+                media.ocr, used_engine = ocr_frames(
+                    pool, ws.frames_dir, engine=ocr_engine, max_chars=ocr_max_chars,
+                    report=lambda _stage, frac, msg: say(0.04 + 0.26 * frac, msg),
+                    cancelled=cancelled,
+                )
             filled = sum(1 for v in media.ocr.values() if v)
             media.engine = "" if used_engine == "cache" else used_engine
             if used_engine == "cache" or not media.engine:
@@ -1035,6 +1046,11 @@ def generate_report(
     json_path = ws.root / "report.json"
     md_path.write_text(markdown, encoding="utf-8")
     json_path.write_text(json.dumps(data.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    if ws.publication:
+        from .publication import fix_report_figures
+
+        fix_report_figures(ws, md_path)
+        fix_report_figures(ws, json_path)
     say(1.0, f"报告完成：{md_path.name}（{len(markdown)} 字）")
 
     return {

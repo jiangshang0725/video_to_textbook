@@ -20,6 +20,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 WIRES = ("chat", "responses", "anthropic", "gemini")
 
@@ -221,18 +222,19 @@ WIRE_HINTS = (
 
 
 def provider_of(base_url: str) -> str:
-    """按 base_url 猜是哪个 provider。"""
-    url = (base_url or "").lower()
+    """按 base_url 猜是哪个 provider（host 精确匹配，避免 evil10.example 冒充 10.x）。"""
+    raw = (base_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw if "://" in raw else "http://" + raw)
+    host = (parsed.hostname or "").lower()
     for pid, meta in PROVIDERS.items():
         for wire in WIRES:
-            endpoint = str(meta.get(wire) or "").lower()
-            if endpoint and url.rstrip("/") == endpoint.rstrip("/"):
+            endpoint = str(meta.get(wire) or "").strip()
+            if endpoint and raw.rstrip("/") == endpoint.rstrip("/"):
                 return pid
-    for pid, meta in PROVIDERS.items():
-        for wire in WIRES:
-            endpoint = str(meta.get(wire) or "").lower()
-            host = re.sub(r"^https?://", "", endpoint).split("/")[0]
-            if host and host in url:
+            ep_host = (urlparse(endpoint).hostname or "").lower() if endpoint else ""
+            if host and ep_host and (host == ep_host or host.endswith("." + ep_host)):
                 return pid
     return ""
 

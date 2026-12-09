@@ -13,11 +13,21 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from dataclasses import dataclass, field
+import tempfile
+import threading
+import uuid
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "templates"   # src/videotb/core → 项目根
+_SOURCE_ROOT = Path(__file__).resolve().parents[3]
+_SOURCE_TEMPLATES = _SOURCE_ROOT / "templates"
+_PACKAGE_TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
+# 只有确认处于源码树时才用根模板；安装后优先使用包内模板，
+# 避免 site-packages/Lib/templates 之类的同名目录误命中。
+_IS_SOURCE_TREE = (_SOURCE_ROOT / "src" / "videotb").is_dir()
+TEMPLATE_DIR = _SOURCE_TEMPLATES if _IS_SOURCE_TREE and _SOURCE_TEMPLATES.is_dir() else _PACKAGE_TEMPLATES
 REGISTRY_FILE = TEMPLATE_DIR / "template_registry.json"
 
 DEFAULT_TEMPLATE = "lecture_document"
@@ -30,6 +40,8 @@ EXPORT_ALIAS = {
     "langgraph_project": "project",
 }
 EXPORT_TYPES = tuple(EXPORT_ALIAS)
+CUSTOM_ID = re.compile(r"custom_[0-9a-f]{12}")
+_TEMPLATE_WRITES = threading.Lock()
 
 # 校验用的「必备章节」：迁移过来的模板里没有这个字段，放在代码里，模板保持原样
 REQUIRED_SECTIONS = {
@@ -62,6 +74,7 @@ class Template:
     user_prompt: str = ""
     required_sections: list[str] = field(default_factory=list)
     file: str = ""
+    custom: bool = False
 
     @property
     def canonical_export(self) -> str:
@@ -71,10 +84,23 @@ class Template:
     def render(self, route_result: str, materials_index: str,
                validation_report: str = "") -> list[dict]:
         """填充占位符，返回 OpenAI 兼容的 messages。"""
-        user = (self.user_prompt
-                .replace("{route_result}", route_result)
-                .replace("{materials_index}", materials_index)
-                .replace("{validation_report}", validation_report))
+        values = {"route_result": route_result, "materials_index": materials_index,
+                  "validation_report": validation_report}
+        prompt = self.user_prompt
+        if self.custom and "{materials_index}" not in prompt:
+            prompt += "\n\n【视频素材】\n{materials_index}"
+        fields = re.compile(r"\{(route_result|materials_index|validation_report)\}")
+        user = fields.sub(lambda match: values[match.group(1)], prompt)
+        if self.custom:
+            output_rules = {
+                "markdown": "直接输出 Markdown 正文。",
+                "tex": "直接输出可编译的 LaTeX 原文，包含文档类和完整的 document 环境。",
+                "ipynb": "只输出有效的 Jupyter Notebook JSON，包含 cells、metadata 和 nbformat。",
+                "project": '逐文件输出 <file path="相对路径">文件内容</file>，包括 README.md。',
+            }
+            user += "\n\n【交付格式】\n" + output_rules[self.canonical_export]
+            if self.required_sections:
+                user += "\n正文保留这些章节标题：\n" + "\n".join(f"- {heading}" for heading in self.required_sections)
         return [
             {"role": "system", "content": self.system_prompt or "你是一名严谨的技术教材编辑。"},
             {"role": "user", "content": user},
@@ -142,7 +168,7 @@ def load_yaml(path: Path) -> dict:
 # ---------------------------------------------------------------- 注册表
 
 
-def registry() -> dict:
+def _builtin_registry() -> dict:
     if not REGISTRY_FILE.exists():
         return {}
     try:
@@ -151,13 +177,109 @@ def registry() -> dict:
         return {}
 
 
+def _custom_dir() -> Path:
+    from ..config import APP_DIR
+
+    return APP_DIR / "templates"
+
+
+def _custom_path(template_id: str) -> Path:
+    if not CUSTOM_ID.fullmatch(template_id):
+        raise ValueError("只能修改或删除自定义模板")
+    return _custom_dir() / f"{template_id}.json"
+
+
+def _custom_template(data: dict, template_id: str) -> Template:
+    if not isinstance(data, dict):
+        raise ValueError("模板需要 JSON 对象")
+
+    def field_text(key: str, label: str, limit: int, *, required: bool = False) -> str:
+        value = data.get(key, "")
+        if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+            raise ValueError(f"{label}需要是文本，最多 {limit} 字符")
+        value = value.strip()
+        if required and not value:
+            raise ValueError(f"请填写{label}")
+        return value
+
+    export = data.get("export_type", "markdown")
+    if export not in EXPORT_TYPES:
+        raise ValueError("不支持这个输出格式")
+    sections = data.get("required_sections", [])
+    if not isinstance(sections, list) or len(sections) > 30 or any(
+        not isinstance(section, str) or len(section) > 200 or any(c in section for c in "\r\n\x00")
+        for section in sections
+    ):
+        raise ValueError("必备章节最多 30 条，每条为不超过 200 字符的单行文本")
+    sections = list(dict.fromkeys(section.strip() for section in sections if section.strip()))
+    if sections and export != "markdown":
+        raise ValueError("必备章节校验只支持 Markdown")
+    return Template(template_id=template_id, name=field_text("name", "名称", 80, required=True),
+                    export_type=export, description=field_text("description", "说明", 500),
+                    system_prompt=field_text("system_prompt", "系统提示词", 12000),
+                    user_prompt=field_text("user_prompt", "输出要求", 40000, required=True),
+                    required_sections=sections, file=f"{template_id}.json", custom=True)
+
+
+def get_template(template_id: str) -> Template | None:
+    if CUSTOM_ID.fullmatch(template_id):
+        path = _custom_path(template_id)
+        try:
+            return _custom_template(json.loads(path.read_text(encoding="utf-8")), template_id)
+        except (OSError, ValueError):
+            return None
+    meta = _builtin_registry().get(template_id)
+    if meta is not None and (TEMPLATE_DIR / meta.get("file", f"{template_id}.yaml")).is_file():
+        return load_template(template_id)
+    return None
+
+
+def save_template(data: dict, template_id: str | None = None) -> Template:
+    with _TEMPLATE_WRITES:
+        updating = template_id is not None
+        template_id = template_id or f"custom_{uuid.uuid4().hex[:12]}"
+        path = _custom_path(template_id)
+        if updating and not path.is_file():
+            raise FileNotFoundError("自定义模板不存在")
+        template = _custom_template(data, template_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix=".template-", delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(asdict(template), handle, ensure_ascii=False, indent=2)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return template
+
+
+def delete_template(template_id: str) -> None:
+    with _TEMPLATE_WRITES:
+        _custom_path(template_id).unlink()
+
+
+def registry() -> dict:
+    known = _builtin_registry()
+    for path in sorted(_custom_dir().glob("custom_*.json")):
+        template = get_template(path.stem)
+        if template is not None and template.custom:
+            known[template.template_id] = {
+                "name": template.name, "file": template.file, "description": template.description,
+                "export_type": template.export_type, "custom": True,
+            }
+    return known
+
+
 def list_templates() -> list[dict]:
     """给界面/接口用的模板清单。"""
     out = []
     for tid, meta in registry().items():
         path = TEMPLATE_DIR / meta.get("file", f"{tid}.yaml")
-        name, desc = meta.get("description", ""), meta.get("description", "")
-        if path.exists():
+        name, desc = meta.get("name") or meta.get("description", ""), meta.get("description", "")
+        if not meta.get("custom") and path.exists():
             data = load_yaml(path)
             name = data.get("name") or name
             desc = data.get("description") or desc
@@ -168,19 +290,26 @@ def list_templates() -> list[dict]:
             "export_type": meta.get("export_type", "markdown"),
             "video_types": meta.get("video_types", []),
             "file": meta.get("file", ""),
+            "custom": bool(meta.get("custom")),
         })
     return out
 
 
 def load_template(template_id: str | None) -> Template:
-    reg = registry()
     tid = (template_id or DEFAULT_TEMPLATE).strip()
+    if CUSTOM_ID.fullmatch(tid):
+        template = get_template(tid)
+        if template is None:
+            raise FileNotFoundError(f"自定义模板不存在或无法读取：{tid}")
+        return template
+    reg = _builtin_registry()
     if tid not in reg:
         tid = DEFAULT_TEMPLATE if DEFAULT_TEMPLATE in reg else next(iter(reg), DEFAULT_TEMPLATE)
     meta = reg.get(tid, {})
     path = TEMPLATE_DIR / meta.get("file", f"{tid}.yaml")
     data = load_yaml(path) if path.exists() else {}
-    required = data.get("required_sections") or REQUIRED_SECTIONS.get(tid, [])
+    prompt_sections = re.findall(r"^\s*## (.+?)\s*$", str(data.get("user_prompt") or ""), re.M)
+    required = data.get("required_sections") or prompt_sections or REQUIRED_SECTIONS.get(tid, [])
     if isinstance(required, str):
         required = [required]
     return Template(
@@ -215,6 +344,22 @@ def repair_template() -> Template | None:
 
 def template_for_video_type(video_type: str) -> str:
     """按视频类型挑模板（路由结果没给 template_id 时兜底）。"""
+    preferred = {
+        "math_derivation": "math_derivation_tex",
+        "formula_course": "math_derivation_tex",
+        "math_course": "math_course_tex",
+        "physics_course": "physics_course_tex",
+        "politics_course": "politics_course_markdown",
+        "theory": "markdown_lesson",
+        "paper_explanation": "markdown_lesson",
+        "detailed_lecture": "detailed_lecture_notes",
+        "software_operation": "software_manual_docx",
+        "code": "code_ipynb",
+        "project_building": "code_ipynb",
+        "other": "general_markdown",
+    }.get(video_type)
+    if preferred in registry():
+        return preferred
     for tid, meta in registry().items():
         if video_type in (meta.get("video_types") or []):
             return tid

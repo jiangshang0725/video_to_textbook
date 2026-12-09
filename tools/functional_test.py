@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from videotb import config as cfg  # noqa: E402
 
 # ── 隔离：配置读写落到调试目录，绝不碰 .videotb/config.json
-FN = ROOT / ".videotb" / "dbg" / "fn"
+FN = Path(os.environ.get("VIDEOTB_TEST_ROOT", ROOT / ".videotb" / "dbg")) / "fn"
 cfg.APP_DIR = FN / "app"
 cfg.CONFIG_FILE = cfg.APP_DIR / "config.json"
 cfg.APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,9 @@ from videotb.core.workspace import (Workspace, discover, export_zip, remove_work
                                     safe_join)
 from videotb.core import PipelineError  # noqa: E402
 
-SRC_WS = ROOT / "1-petal_20260517_101105-1080P 高清-AVC_output"
+from sample_fixture import create_sample
+
+SRC_WS = create_sample(FN / "synthetic_source")
 CREATE_NO_WINDOW = 0x08000000
 ALLOWED_CANONICAL = {"markdown", "ipynb", "tex", "project"}
 
@@ -148,7 +150,7 @@ def make_test_video() -> tuple[Path | None, str]:
 def test_config() -> None:
     module("config · 参数与派生")
     s = Settings()
-    check("默认模板/引擎", s.report_template == "lecture_document" and s.report_engine == "doc",
+    check("默认模板/引擎", s.report_template == "auto" and s.report_engine == "doc",
           f"{s.report_template}/{s.report_engine}")
     check("默认不调模型", s.report_offline is False and s.auto_tune is True)
 
@@ -200,17 +202,17 @@ def test_config() -> None:
 
     legacy = Settings(report_template="detailed_lecture_notes")
     notes = migrate_settings(legacy)
-    check("旧讲义模板迁移到 lecture_document",
-          legacy.report_template == "lecture_document" and bool(notes), legacy.report_template)
+    check("迁移保留已注册模板",
+          legacy.report_template == "detailed_lecture_notes" and not notes, legacy.report_template)
     check("新配置能存能读", (cfg.APP_DIR.mkdir(parents=True, exist_ok=True) or True)
-          and load_settings().report_template in registry())
+          and load_settings().report_template in {"auto", *registry()})
 
 
 # ------------------------------------------------------------------ 2. media
 
 def test_media(video: Path | None) -> Path | None:
     module("media · 视频/音频探测")
-    audio = SRC_WS / "audio" / "1-petal_20260517_101105-1080P 高清-AVC.wav"
+    audio = SRC_WS / "audio" / "synthetic.wav"
     if video is not None:
         try:
             meta = probe_video(video)
@@ -380,7 +382,7 @@ def test_router(ws: Workspace) -> dict:
     check("离线路由给出全部关键字段",
           all(k in auto for k in ("video_type", "main_topic", "recommended_export_type",
                                   "template_id", "confidence", "reason")), str(auto["video_type"]))
-    check("导出自动时回落 markdown", auto["recommended_export_type"] == "markdown",
+    check("数学素材自动选择 tex", auto["recommended_export_type"] == "tex",
           auto["recommended_export_type"])
     forced = route_video(index, export="tex")
     check("用户指定 tex 会被尊重", forced["recommended_export_type"] == "tex",

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import threading
@@ -24,14 +25,16 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from videotb import config as cfg  # noqa: E402
 
-API = ROOT / ".videotb" / "dbg" / "api"
+API = Path(os.environ.get("VIDEOTB_TEST_ROOT", ROOT / ".videotb" / "dbg")) / "api"
 cfg.APP_DIR = API / "app"
 cfg.CONFIG_FILE = cfg.APP_DIR / "config.json"
 cfg.APP_DIR.mkdir(parents=True, exist_ok=True)
 
 from videotb.server.app import build_server  # noqa: E402
 
-SRC_WS = ROOT / "1-petal_20260517_101105-1080P 高清-AVC_output"
+from sample_fixture import create_sample
+
+SRC_WS = create_sample(API / "synthetic_source")
 WS_NAME = "api_ws"
 stats = {"ok": 0, "fail": 0, "skip": 0}
 failures: list[str] = []
@@ -179,6 +182,11 @@ def test_catalog() -> None:
     check("导出格式里没有 docx", "docx" not in (body.get("exports") or []),
           str([e for e in body.get("exports") or [] if "docx" in e]))
     check("预设清单非空", bool(body.get("presets")), f"{len(body.get('presets') or [])} 家")
+    presets = body.get("audience_presets") or []
+    check("受众预设目录独立于模型供应商",
+          [item["id"] for item in presets] == ["academic", "dev", "enterprise", "creator"]
+          and all(item["version"] == "1.0" and item["allowed_exports"] for item in presets)
+          and isinstance(body.get("current_audience_preset"), list))
     check("引擎/模式/档位齐全",
           bool(body.get("engines")) and bool(body.get("modes")) and bool(body.get("profiles")))
 
@@ -198,6 +206,48 @@ def test_catalog() -> None:
     status, body = post_json("/api/probe", {"video": str(ws / "no_such.mp4")})
     check("探测不存在的视频给出人话错误",
           status != 200 or body.get("ok") is False, str(body.get("error"))[:40])
+
+
+def test_custom_templates() -> None:
+    print("\n=== 自定义输出模板 ===")
+    status, original = get_json("/api/templates/lecture_document")
+    check("内置模板可读取提示词以供复制", status == 200 and bool(original.get("template", {}).get("user_prompt")))
+    draft = {"name": "期末复习讲义", "export_type": "markdown", "user_prompt": "写复习提纲",
+             "system_prompt": "按课程要点组织内容", "required_sections": ["复习提纲"]}
+    status, _ = post_json("/api/templates/lecture_document", draft)
+    check("修改内置模板会被拒绝", status == 400, str(status))
+    status, _ = post_json("/api/templates", dict(draft, export_type="invalid"))
+    check("拒绝未知导出格式", status == 400, str(status))
+    status, body = post_json("/api/templates", draft)
+    template_id = body.get("template", {}).get("template_id", "")
+    if not check("创建自定义模板并返回 ID", status == 201 and template_id.startswith("custom_"), str(status)):
+        return
+    path = f"/api/templates/{template_id}"
+    try:
+        status, details = get_json(path)
+        check("读取模板保留提示词和章节", status == 200 and all(
+            details.get("template", {}).get(key) == value for key, value in draft.items()))
+        status, data = post_json(path, dict(draft, name="更新后的复习讲义"))
+        check("修改模板保留原 ID", status == 200 and data.get("template", {}).get("template_id") == template_id)
+        status, catalog = get_json("/api/templates")
+        entry = next((item for item in catalog.get("templates", []) if item["id"] == template_id), {})
+        check("模板清单回读更新后的名称", status == 200 and entry.get("name") == "更新后的复习讲义")
+        req = urllib.request.Request(BASE + path, headers={"Origin": "https://example.org"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                origin_status = response.status
+        except urllib.error.HTTPError as exc:
+            origin_status = exc.code
+        check("跨站页面不能读取自定义提示词", origin_status == 403)
+    finally:
+        status, _, _ = request("DELETE", path)
+        check("删除自定义模板", status == 200)
+    status, _ = get_json(path)
+    check("删除后详情返回 404", status == 404)
+    status, body = post_json(path, dict(draft, name="尝试恢复的模板"))
+    check("更新已不存在的自定义模板返回 404", status == 404 and body.get("ok") is False, str(status))
+    status, _ = get_json(path)
+    check("失败的更新没有重新创建模板", status == 404, str(status))
 
 
 def test_browse_and_pick() -> None:
@@ -237,6 +287,10 @@ def test_workspace(ws: Path) -> None:
     check("info 有产物与清单", status == 200 and info.get("name") == WS_NAME
           and "artifacts" in info and "markdown_files" in info, f"{info.get('frames')} 帧")
     check("info 不再返回 docx 字段", "docx" not in info)
+    check("info 和 manifest 含报告来源状态",
+          info.get("report_stale") is False and "report_pack_id" in info
+          and info.get("manifest", {}).get("report_stale") is False
+          and "report_pack_id" in info.get("manifest", {}))
 
     status, body = get_json(f"/api/ws/{WS_NAME}/frames")
     frames = body.get("frames") or []
@@ -334,6 +388,131 @@ def test_jobs(ws: Path) -> None:
     check("不存在的作业 404", status == 404, str(status))
 
 
+def test_historical_report(ws: Path) -> None:
+    from videotb.core.evidence import read_json
+    from videotb.core.materials_package import build_package
+    from videotb.core.publication import REPORT_CURRENT, REPORT_MIRROR
+    from videotb.core.report import generate_report
+    from videotb.core.workspace import Workspace
+
+    workspace = Workspace(ws)
+    generate_report(workspace, engine="structured", template_id="course", media_mode="off", pdf=False)
+    report = read_json(ws / REPORT_CURRENT)
+    frame = workspace.evidence_pack()["frames"][0]
+    old_bytes = (ws / frame["asset_relpath"]).read_bytes()
+    path = workspace.frames_dir / frame["compat_name"]
+    path.write_bytes(old_bytes + b"new frame content")
+    build_package(workspace, media_mode="off")
+    (ws / REPORT_MIRROR).unlink()
+    (ws / "report.md").unlink()
+    base = f"/api/ws/{WS_NAME}"
+    status, data = get_json(f"{base}/md?name=report.md&release={report['release_sha256']}")
+    url = f"{base}/file/{frame['asset_relpath']}"
+    check("历史报告预览解析冻结图片", status == 200 and url in data.get("text", ""))
+    status, body, _ = request("GET", url)
+    check("历史报告图片仍是旧字节", status == 200 and body == old_bytes)
+    status, body, _ = request("GET", f"{base}/file/frames/{frame['compat_name']}")
+    check("工作区帧入口仍指向当前截图", status == 200 and body != old_bytes)
+    check("预览不回放镜像", not (ws / REPORT_MIRROR).exists())
+
+
+def test_audience_jobs(ws: Path) -> None:
+    print("\n=== 受众预设作业 ===")
+    preferences = {"audience_preset": "dev", "report_template": "auto", "report_export": "auto"}
+    status, stored = post_json("/api/settings", {"settings": preferences})
+    check("配置保存单个预设为数组", status == 200 and stored.get("settings", {}).get("audience_preset") == ["dev"])
+    status, invalid = post_json("/api/settings", {"settings": {"audience_preset": ["auto", "dev"]}})
+    check("配置拒绝混合 auto 的受众", status == 400 and invalid.get("code") == "invalid_audience")
+    status, catalog = get_json("/api/templates")
+    check("模板目录返回已保存受众", status == 200 and catalog.get("current_audience_preset") == ["dev"])
+    _, before = get_json("/api/jobs")
+    out = ws.parent / "reject_audience_job"
+    cases = [
+        ({"audience_preset": "unknown"}, 400, "invalid_audience"),
+        ({"audience_preset": "dev", "report_export": "html"}, 400, "unknown_export"),
+        ({"audience_preset": "dev", "report_template": "custom_000000000000"}, 400, "unknown_template"),
+        ({"audience_preset": ["academic", "dev"], "report_export": "tex"}, 422, "preset_conflict"),
+        ({"audience_preset": "enterprise", "report_export": "pdf", "report_pdf": False}, 422, "preset_conflict"),
+    ]
+    for settings, expected_status, code in cases:
+        status, error = post_json("/api/jobs", {"action": "full", "settings": {
+            "auto_report": True, "out": str(out), "video": "", "video_url": "https://example.invalid/video.mp4",
+            **settings,
+        }})
+        check(f"受众作业预检返回 {expected_status} {code}", status == expected_status and error.get("code") == code
+              and bool(error.get("conflicts")) and bool(error.get("allowed")))
+    _, after = get_json("/api/jobs")
+    check("静态冲突没有创建作业或工作区", before == after and not out.exists())
+
+    common = {"report_export": "markdown", "media_mode": "off", "report_offline": True,
+              "report_pdf": False, "report_chunk_sec": 30}
+    status, body = post_json("/api/jobs", {"action": "report", "ws": WS_NAME, "settings": {
+        **common, "audience_preset": ["academic", "creator", "academic"],
+    }})
+    job = body.get("job") or {}
+    params = job.get("params") or {}
+    audience = ["academic", "creator"]
+    check("作业固化有序受众和逐项计划", status == 200 and params.get("audience_preset") == audience
+          and [item["template_id"] for item in params.get("delivery_plan", [])]
+          == ["lecture_document", "general_markdown"])
+    if job.get("id"):
+        events = wait_job(job["id"])
+        check("SSE 返回受众作业结果", events.get("status") == "done"
+              and events.get("result", {}).get("report", {}).get("audience_preset") == audience)
+        status, snap = get_json(f"/api/jobs/{job['id']}")
+        check("轮询保留原作业预设计划", status == 200
+              and snap.get("job", {}).get("params", {}).get("delivery_plan") == params.get("delivery_plan"))
+        manifest = json.loads((ws / "manifest.json").read_text(encoding="utf-8"))
+        check("工作区记录最近报告尝试的受众", manifest.get("audience_preset") == audience)
+        check("两项场景均已发布", [item["status"] for item in manifest.get("delivery_attempts", [])]
+              == ["published", "published"])
+
+    status, body = post_json("/api/jobs", {"action": "report", "ws": WS_NAME, "settings": {
+        **common, "audience_preset": ["creator"], "report_export": "bundle",
+    }})
+    check("显式知识包请求进入作业", status == 200)
+    if status == 200:
+        result = wait_job(body["job"]["id"])
+        deliveries = result.get("result", {}).get("report", {}).get("deliveries", [])
+        check("知识包场景发布", result.get("status") == "done" and len(deliveries) == 1)
+        if deliveries:
+            delivery = deliveries[0]
+            path = f"/api/ws/{WS_NAME}/bundle?run_id={delivery['run_id']}"
+            status, data, _ = request("GET", path + f"&revision={delivery['revision']}")
+            check("从受管发布分块下载知识包", status == 200 and data.startswith(b"PK"))
+            status, _, _ = request("GET", path + "&revision=999")
+            check("错误修订无法下载知识包", status == 404)
+
+    status, body = post_json("/api/jobs", {"action": "report", "ws": WS_NAME, "settings": {
+        **common, "audience_preset": ["creator", "enterprise"], "report_export": "auto",
+    }})
+    if check("启动含独立场景的作业", status == 200):
+        result = wait_job(body["job"]["id"])
+        report = result.get("result", {}).get("report", {})
+        attempts = report.get("delivery_attempts", [])
+        if check("部分成功时任务显示失败，成功件仍可用", result.get("status") == "error"
+                 and [item["status"] for item in attempts] == ["published", "failed"]):
+            run_id = attempts[1]["run_id"]
+            status, payload = post_json(f"/api/ws/{WS_NAME}/deliveries/{run_id}/retry",
+                                        {"settings": {"audience_preset": ["dev"], "report_offline": True}})
+            if check("重试锁定原失败场景和 run ID", status == 200
+                     and payload["job"]["params"]["audience_preset"] == ["enterprise"]):
+                again = wait_job(payload["job"]["id"])
+                attempts = again.get("result", {}).get("report", {}).get("delivery_attempts", [])
+                check("重试只执行该场景，证据仍不足时明确失败", again.get("status") == "error"
+                      and [item["run_id"] for item in attempts] == [run_id])
+
+    status, body = post_json("/api/jobs", {"action": "report", "ws": WS_NAME, "settings": common})
+    job = body.get("job") or {}
+    check("没有受众字段的旧请求沿用旧路由", status == 200 and job.get("params", {}).get("audience_preset") == [])
+    if job.get("id"):
+        events = wait_job(job["id"])
+        check("旧请求重新生成成功", events.get("status") == "done")
+    _, stored = get_json("/api/settings")
+    check("旧请求保留已存的受众偏好", stored.get("settings", {}).get("audience_preset") == ["dev"])
+    post_json("/api/settings", {"settings": {"audience_preset": []}})
+
+
 def main() -> int:
     API.mkdir(parents=True, exist_ok=True)
     ws = seed_workspace()
@@ -351,10 +530,13 @@ def main() -> int:
         test_basic()
         test_settings()
         test_catalog()
+        test_custom_templates()
         test_browse_and_pick()
         test_workspace(ws)
         test_llm_and_ocr(ws)
         test_jobs(ws)
+        test_audience_jobs(ws)
+        test_historical_report(ws)
         print("\n=== 删除工作区 ===")
         status, body = request("DELETE", f"/api/ws/{WS_NAME}")[:2]
         body_json = json.loads(body.decode("utf-8", "ignore") or "{}")

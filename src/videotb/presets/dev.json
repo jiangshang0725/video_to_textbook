@@ -1,0 +1,19 @@
+{
+  "id": "dev",
+  "version": "1.0",
+  "name": "开发者与编程学习",
+  "base_template": "code_ipynb",
+  "compatible_templates": ["code_ipynb", "langchain_project", "langgraph_project"],
+  "default_export": {
+    "primary": "lesson.ipynb",
+    "files": ["lesson.md", "lesson.ipynb"]
+  },
+  "allowed_exports": {
+    "markdown": {"primary": "lesson.md", "files": ["lesson.md"]},
+    "ipynb": {"primary": "lesson.ipynb", "files": ["lesson.md", "lesson.ipynb"]},
+    "langchain_project": {"primary": "generated_project/", "files": ["lesson.md", "generated_project/"], "template": "langchain_project"},
+    "langgraph_project": {"primary": "generated_project/", "files": ["lesson.md", "generated_project/"], "template": "langgraph_project"}
+  },
+  "prompt": "依次说明目标、环境和依赖，再交替写解说与示例。每个示例标明前置单元、验证方法及实际观察到的输出。",
+  "missing_evidence": "保留 OCR 原行与纠错出处。未知版本标为未指定。Notebook 缺可执行 Python 时说明原因，并给出 Markdown 阅读稿选项。"
+}

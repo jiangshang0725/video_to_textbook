@@ -15,6 +15,7 @@ import json
 import re
 from pathlib import Path
 
+from .generation import RANGE_RE
 from .templates import Template
 
 TIME_RE = re.compile(r"\b\d{2}:\d{2}:\d{2}\b")
@@ -62,36 +63,64 @@ def _validate_markdown(path: Path, template: Template, index: dict,
     errors = []
     skip = {s.lstrip("# ").strip() for s in (skip_sections or [])}
 
-    if len(text.strip()) < 400:
+    if not text.strip():
+        errors.append("正文为空")
+    elif not template.custom and len(text.strip()) < 400:
         errors.append(f"正文过短（{len(text.strip())} 字），多半是生成被截断")
 
     for left in ("{materials_index}", "{route_result}", "TODO:", "<!-- cell -->"):
         if left in text:
             errors.append(f"正文里残留模板占位符或标记：{left}")
 
+    headings = []
+    actual_timeline = []
+    detailed_section = False
+    fence = None
+    for line in text.splitlines():
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+            continue
+        heading = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if fence is None and heading:
+            label = heading.group(1)
+            headings.append(label)
+            if line.startswith("## "):
+                detailed_section = label == "三、分段详细讲解"
+            if detailed_section and line.startswith("### "):
+                span = RANGE_RE.match(label)
+                if span:
+                    actual_timeline.append(span.groups())
+
     for section in template.required_sections:
         name = section.lstrip("# ").strip()
         if not name or name in skip:
             continue
-        if section.startswith("#"):
-            if not re.search(rf"^{re.escape(section)}\s", text, re.M) and section not in text:
-                errors.append(f"缺少要求的标题：{section}")
-        elif name not in text:
+        if not any(heading == name or re.sub(r"^[一二三四五六七八九十百\d]+[、.．]\s*", "", heading) == name
+                   for heading in headings):
             errors.append(f"缺少要求的章节：{name}")
 
-    # 图片引用必须真实存在（先按 markdown 所在目录解析，再退回工作区根目录：
-    # 讲解文档里写的是 ../frames/…，旧模板写的是 frames/…，两种都要认）
+    if index.get("segmentation") == "narration":
+        expected = [(segment["start_text"], segment["end_text"]) for segment in index["segments"]]
+        if actual_timeline != expected:
+            timeline = "、".join(f"{start} - {end}" for start, end in expected)
+            errors.append(f"「三、分段详细讲解」的三级标题与字幕时间线不匹配，按顺序使用：{timeline}")
+
     root_resolved = root.resolve()
     for rel in IMG_RE.findall(text):
         rel = rel.split("?")[0].strip()
         if rel.startswith(("http://", "https://", "data:")):
             continue
-        candidates = [(path.parent / rel).resolve(), (root / rel).resolve()]
+        candidates = [(path.parent / rel).resolve()]
         inside = [c for c in candidates
                   if c == root_resolved or root_resolved in c.parents]
         if not inside:
             errors.append(f"图片路径越界：{rel}")
-        elif not any(c.exists() for c in inside):
+        elif not any(c.is_file() for c in inside):
             errors.append(f"图片不存在：{rel}")
 
     # ── 质量提示 ──
