@@ -184,8 +184,9 @@ def test_catalog() -> None:
     check("预设清单非空", bool(body.get("presets")), f"{len(body.get('presets') or [])} 家")
     presets = body.get("audience_presets") or []
     check("受众预设目录独立于模型供应商",
-          [item["id"] for item in presets] == ["academic", "dev", "enterprise", "creator"]
-          and all(item["version"] == "1.0" and item["allowed_exports"] for item in presets)
+          [(item["id"], item["version"]) for item in presets]
+          == [("academic", "1.1"), ("dev", "1.0"), ("enterprise", "1.0"), ("creator", "1.0")]
+          and all(item["allowed_exports"] for item in presets)
           and isinstance(body.get("current_audience_preset"), list))
     check("引擎/模式/档位齐全",
           bool(body.get("engines")) and bool(body.get("modes")) and bool(body.get("profiles")))
