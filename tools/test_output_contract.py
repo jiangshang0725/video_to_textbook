@@ -210,7 +210,7 @@ class OutputContractTests(unittest.TestCase):
             self.assertEqual(Settings.from_dict({"report_export": export}).report_export, export)
 
     def test_section_mentions_are_not_headings(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".videotb") as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             lesson = Path(temporary) / "lesson.md"
             template = Template("test", "test", required_sections=["学习目标"])
             lesson.write_text("# 教材\n学习目标\n```python\n## 学习目标\n```\n" + "正文" * 250,
@@ -242,7 +242,7 @@ class OutputContractTests(unittest.TestCase):
             gen._merge_overview([], Stopped(), {}, ["概要"])
 
     def test_artifacts_and_image_paths(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".videotb") as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             workspace = Workspace(create_sample(Path(temporary)))
             result = generate_report(workspace, template_id="lecture_document", export="tex",
                                      media_mode="off", pdf=False, repair=False)
@@ -266,7 +266,7 @@ class OutputContractTests(unittest.TestCase):
             self.assertNotIn("../../frames/", tex)
 
     def test_no_video_and_fresh_raw(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".videotb") as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             workspace = Workspace(create_sample(Path(temporary)))
             for frame in workspace.frame_files():
                 frame.unlink()
@@ -299,7 +299,7 @@ class OutputContractTests(unittest.TestCase):
         self.assertNotIn("late.jpg", output)
 
     def test_narration_timeline_rejects_sample_ranges_and_wrong_section(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".videotb") as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             lesson = Path(temporary) / "lesson.md"
             index = {"segmentation": "narration", "segments": [
                 {"start_text": "00:06:00", "end_text": "00:07:40"},
