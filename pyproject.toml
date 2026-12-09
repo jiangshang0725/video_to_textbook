@@ -31,6 +31,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "videotb" = ["templates/*", "schemas/*.json", "presets/*.json"]
+"videotb.core" = ["*.ps1"]
 "videotb.server" = ["static/*"]
 
 [tool.ruff]

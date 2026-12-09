@@ -9,9 +9,7 @@ magpie 的关键设计：同一个 provider 同时给出
     gemini      Gemini generateContent
     decide      只用于路由决策的轻量端点
 
-再加 ``client_shapes``（Originator / User-Agent 之类的客户端标识头），
-这样 Claude Code、Codex、OpenCode 这些「coding plan」客户端才认。
-这里照抄这套结构，字段名保持一致，方便直接搬运配置。
+端点和模型字段与 magpie 的配置兼容。
 """
 
 from __future__ import annotations
@@ -128,19 +126,6 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "keys_url": "https://aistudio.google.com/apikey",
     },
     # ── coding plan（订阅型，参考 magpie 的 provider 形态）──────────
-    "codex": {
-        "name": "Codex 订阅（ChatGPT 计划）",
-        "responses": "https://chatgpt.com/backend-api/codex",
-        "model": "gpt-5.1-codex",
-        "key_env": ["CODEX_API_KEY", "OPENAI_API_KEY"],
-        "wire": "responses",
-        "client_shapes": {
-            "Originator": "Codex Desktop",
-            "User-Agent": "Codex Desktop/0.171.0 (Windows)",
-            "X-Codex-Beta-Features": "remote_compaction_v2",
-        },
-        "website": "https://chatgpt.com/codex",
-    },
     "opencode-go": {
         "name": "OpenCode Go 订阅",
         "chat": "https://opencode.ai/zen/go/v1",
@@ -154,29 +139,6 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "website": "https://opencode.ai/docs/go",
         # Cloudflare 会拦掉 Python-urllib 的默认 UA（1010 browser_signature_banned）
         "client_shapes": {"User-Agent": "opencode/0.6.0 (win32 x64)"},
-    },
-    "claude-code": {
-        "name": "Claude Code 订阅",
-        "anthropic": "https://api.anthropic.com",
-        "model": "claude-sonnet-4-5",
-        "models": ["claude-sonnet-4-5", "claude-opus-4-1"],
-        "key_env": ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-        "wire": "anthropic",
-        "client_shapes": {
-            "User-Agent": "claude-cli/2.0.0 (external, cli)",
-            "x-app": "cli",
-            "anthropic-beta": "oauth-2025-04-20",
-        },
-    },
-    "copilot": {
-        "name": "GitHub Copilot",
-        "chat": "https://api.githubcopilot.com",
-        "model": "gpt-4.1",
-        "key_env": ["GITHUB_TOKEN", "COPILOT_API_KEY"],
-        "client_shapes": {
-            "Copilot-Integration-Id": "vscode-chat",
-            "Editor-Version": "vscode/1.95.0",
-        },
     },
     # ── 常见第三方（magpie 同款字段，填好即可用）─────────────────
     "minimax": {

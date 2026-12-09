@@ -16,6 +16,7 @@ import http.server
 import json
 import os
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -43,6 +44,7 @@ from videotb.core.pipeline import _write_manifest, run  # noqa: E402
 from videotb.core import transcribe as tr  # noqa: E402
 from videotb.core.rough import parse_srt  # noqa: E402
 from videotb.core.workspace import Workspace  # noqa: E402
+from videotb.server.api import file_response  # noqa: E402
 from videotb.server.app import build_server  # noqa: E402
 from videotb.server.jobs import Job, JobManager  # noqa: E402
 
@@ -59,6 +61,29 @@ class _TruncatedHandler(http.server.BaseHTTPRequestHandler):
 
 
 class RegressionTests(unittest.TestCase):
+    def test_working_file_html_downloads_as_attachment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "preview.html"
+            path.write_text("<p>预览</p>", encoding="utf-8")
+            result = file_response(path)
+        self.assertEqual(result.content_type, "application/octet-stream")
+        self.assertEqual(result.headers["X-Content-Type-Options"], "nosniff")
+        self.assertTrue(result.headers["Content-Disposition"].startswith("attachment;"))
+
+    def test_tex_compile_uses_distribution_specific_restrictions(self):
+        for distribution, expected in (
+            ("MiKTeX-XeTeX", ("-disable-write18", "-dont-parse-first-line")),
+            ("XeTeX (TeX Live)", ("-no-shell-escape", "-no-parse-first-line")),
+        ):
+            with self.subTest(distribution=distribution), tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "lesson.tex"
+                with patch("videotb.core.exporters.find_latex", return_value="xelatex"), patch(
+                    "videotb.core.exporters._compile_process",
+                    side_effect=[subprocess.CompletedProcess([], 0, distribution), subprocess.CompletedProcess([], 1, "")],
+                ) as launched:
+                    compile_tex(path)
+                self.assertEqual(launched.call_args.args[0][1:3], list(expected))
+
     def test_secret_redaction(self):
         settings = Settings(api_key="sk-TEST-SECRET-123456")
         self.assertEqual(settings.redacted_dict()["api_key"], "***")

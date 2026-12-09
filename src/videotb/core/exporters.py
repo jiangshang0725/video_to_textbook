@@ -22,7 +22,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .evidence import check_cancelled
+from .evidence import check_cancelled, require
 
 # ---------------------------------------------------------------- Markdown → TeX
 
@@ -47,10 +47,38 @@ TEX_PREAMBLE = r"""\documentclass[UTF8,a4paper]{ctexart}
 """
 
 MATH_SPAN = re.compile(r"(\$\$[\s\S]*?\$\$|\$[^$\x60\n]+?\$)")
-MATH_OR_CODE = re.compile(r"\x60[^\x60\n]+\x60|" + MATH_SPAN.pattern)
 TABLE_RULE = re.compile(r"^\|[\s:\-|]+\|$")
 IMAGE_LINE = re.compile(r"^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$")
 INLINE_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+
+
+MATH_COMMANDS = frozenset("""
+alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi rho
+sigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+frac dfrac tfrac sqrt sum prod int iint lim log ln exp sin cos tan cot max min inf sup
+cdot times div pm mp le leq ge geq neq approx sim equiv propto infty partial nabla
+left right langle rangle lvert rvert vert mid in notin subset subseteq cup cap setminus emptyset
+to mapsto rightarrow leftarrow Rightarrow Leftarrow Leftrightarrow forall exists
+mathbf mathrm mathit mathsf mathcal mathbb boldsymbol vec hat bar overline underline dot ddot
+ldots cdots vdots ddots degree circ text quad qquad
+""".split())
+PMATRIX = re.compile(r"\\begin\{pmatrix\}(.*?)\\end\{pmatrix\}", re.S)
+
+
+def _matrix_cells(match):
+    rows = [row.split("&") for row in match[1].split(r"\\")]
+    require(len({len(row) for row in rows}) == 1 and all(cell.strip() for row in rows for cell in row),
+            "矩阵的行列格式无效")
+    return " ".join(cell for row in rows for cell in row)
+
+
+def _checked_math(fragment: str) -> str:
+    math = PMATRIX.sub(_matrix_cells, fragment)
+    macros = re.findall(r"\\([A-Za-z]+|.)", math)
+    require(set(macros) <= MATH_COMMANDS | {",", ";", "!", " ", "{", "}", "|", "%", "_", "&"}
+            and "^^" not in math and not re.search(r"(?<!\\)[%#&]", math)
+            and math.count("{") == math.count("}"), "公式含有不支持的 TeX 控制序列")
+    return fragment
 
 
 def expand_inline_images(markdown: str) -> str:
@@ -96,7 +124,7 @@ def _escape(text: str, *, math: bool = True) -> str:
     out = []
     for i, chunk in enumerate(MATH_SPAN.split(text) if math else [text]):
         if i % 2:                      # 数学片段，原样保留
-            out.append(chunk)
+            out.append(_checked_math(chunk))
             continue
         # 逐字符替换，避免把 \textbackslash{} 里的花括号再次转义。
         out.append("".join(replacements.get(ch, ch) for ch in chunk))
@@ -120,7 +148,7 @@ def _inline(text: str) -> str:
         out.append(_escape(text[pos:match.start()], math=False))
         math, bold, code, em, label, url = match.groups()
         if math is not None:
-            out.append(math)
+            out.append(_checked_math(math))
         elif bold is not None:
             out.append(r"\textbf{" + _inline(bold) + "}")
         elif code is not None:
@@ -151,6 +179,8 @@ def md_to_tex(markdown: str, *, title: str = "", author: str = "视频讲义",
     ``image_prefix``：tex 在工作区子目录（target_output/）里编译时，
     Markdown 里的 ``frames/x.jpg`` 需要补成 ``../frames/x.jpg``。
     """
+    require("\x00" not in markdown and not re.search(r"\\end\s*\{\s*lstlisting\s*\}", markdown),
+            "正文含有不支持的 TeX 控制序列")
     lines = expand_inline_images(markdown).split("\n")
     body: list[str] = []
     i = 0
@@ -256,6 +286,7 @@ def md_to_tex(markdown: str, *, title: str = "", author: str = "视频讲义",
                 # 正文里已经写成 ../frames/… 的（讲解文档）不要再补前缀
                 if image_prefix and not src.startswith(("/", "../", "./")):
                     src = image_prefix + src
+                require(re.fullmatch(r"[\w./+@-]+", src), "TeX 图片路径含有不支持的字符")
                 body.append(r"\begin{figure}[H]\centering")
                 body.append(rf"\includegraphics[width=0.92\textwidth]{{{src}}}")
                 if alt:
@@ -375,11 +406,21 @@ def compile_tex(tex_path: Path, *, timeout: int = 180, cancelled=None) -> tuple[
         pass
     except OSError as exc:
         return None, f"旧 PDF 无法删除（文件可能被占用）：{exc}"
+    try:
+        version = _compile_process([exe, "--version"], cwd, min(timeout, 10), cancelled)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"无法识别 LaTeX 发行版：{exc}"
+    if version.returncode:
+        return None, "无法识别 LaTeX 发行版，跳过自动编译"
+    if "miktex" in (version.stdout or "").lower():
+        safe_flags = ["-disable-write18", "-dont-parse-first-line"]
+    else:
+        safe_flags = ["-no-shell-escape", "-no-parse-first-line"]
+    command = [exe, *safe_flags, "-interaction=nonstopmode", "-halt-on-error", tex_path.name]
     log_tail = ""
     for _ in range(2):                 # 两遍，目录/引用才稳
         try:
-            proc = _compile_process([exe, "-interaction=nonstopmode", "-halt-on-error", tex_path.name],
-                                    cwd, timeout, cancelled)
+            proc = _compile_process(command, cwd, timeout, cancelled)
         except subprocess.TimeoutExpired as exc:
             return None, f"LaTeX 编译超时（{timeout}s）：{exc}"
         log_tail = (proc.stdout or "")[-1200:]

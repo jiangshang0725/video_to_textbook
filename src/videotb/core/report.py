@@ -465,7 +465,9 @@ def _generate_report(
         validation = validate_output(target, template, index, warnings=validation["warnings"],
                                      need_images=need_images, skip_sections=skipped_sections)
 
-    if validation["passed"] and target.suffix == ".tex" and pdf:
+    if validation["passed"] and target.suffix == ".tex" and pdf and output.get("native_tex"):
+        validation["warnings"].append("模型返回的 LaTeX 源码需要先审阅，已跳过自动 PDF 编译")
+    elif validation["passed"] and target.suffix == ".tex" and pdf:
         from .exporters import compile_tex
 
         pdf_path, log = compile_tex(target)

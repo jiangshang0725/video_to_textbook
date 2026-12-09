@@ -503,11 +503,13 @@ def generate(
 
     artifacts: list[dict] = []
     md_text = ""
+    native_tex = False
 
     if export_type == "tex":
         # tex 模板要的是 LaTeX 原文，直接落 lesson.tex
         tex_text = clean_tex(text)
-        if not _looks_like_tex(tex_text):
+        native_tex = _looks_like_tex(tex_text)
+        if not native_tex:
             # 模型（或离线规则整理）给的是 Markdown：直接写进 .tex 就是一份坏文件，
             # 校验会报「缺少 \documentclass」，用户拿到手也编不了。这里转成真正的 LaTeX。
             title = index.get("title") or template.name
@@ -520,7 +522,9 @@ def generate(
                             "已自动转换为 LaTeX 结构")
         target_path.write_text(tex_text, encoding="utf-8")
         artifacts.append({"kind": "tex", "path": str(target_path)})
-        if pdf and not defer_derivatives:
+        if pdf and not defer_derivatives and native_tex:
+            warnings.append("模型返回的 LaTeX 源码需要先审阅，已跳过自动 PDF 编译")
+        if pdf and not defer_derivatives and not native_tex:
             pdf_path, log = compile_tex(target_path)
             if pdf_path:
                 artifacts.append({"kind": "pdf", "path": str(pdf_path)})
@@ -607,7 +611,7 @@ def generate(
     notebook_path = next((a["path"] for a in artifacts if a.get("kind") == "ipynb"), "")
     return {"dir": out_dir, "target_path": target_path, "raw_path": raw_path,
             "export_type": deliverable_type, "export_pref": pref or "auto",
-            "hidden_export_type": export_type, "warnings": warnings,
+            "hidden_export_type": export_type, "native_tex": native_tex, "warnings": warnings,
             "notebook": notebook_path,
             "artifacts": artifacts, "assembled": assembled, "meta": assembled_meta}
 

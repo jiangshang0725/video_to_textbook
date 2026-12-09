@@ -30,6 +30,7 @@ python = "3.12.*"
 openai-whisper = "*"
 opencv-python = "*"
 tqdm = "*"
+nbformat = ">=5.7"
 # DOCX 导出功能已下线（见 docs/并行改动台账.md）。这条依赖只为让 pixi.lock 不漂移，
 # 不影响运行；下次重建环境时可以连它一起删掉。
 python-docx = "*"

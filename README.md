@@ -8,8 +8,6 @@ Whisper 转写 → 关键帧抽取 → 字幕与截图按时间对齐成粗稿 �
 > 0.3 版接入 OpenAI 兼容 API，把粗稿整理成**结构固定的报告**（`report.md` / `report.json`）。
 > 旧脚本原样留在 `legacy/`，旧命令行用法继续可用。
 
-![工作室](docs/screenshots/studio.png)
-
 ## 它解决什么
 
 | 旧做法 | 现在的做法 |
@@ -21,6 +19,10 @@ Whisper 转写 → 关键帧抽取 → 字幕与截图按时间对齐成粗稿 �
 | 只有一条黑框命令 | 工作区列表、Markdown 预览、截图画廊、一键打包 ZIP |
 
 ## 快速开始
+
+0.7 预发布支持四类受众预设。工作区可用 `python app.py report WS --audience academic` 生成带引用和数字校验的学术讲义。已有证据包可复用来生成其他交付。详见 [受众预设和导出格式](docs/e1_presets.md) 与 [版本记录](CHANGELOG.md)。
+
+用 pip 安装时，如需导出开发预设的 Notebook，请安装 `videotb[notebook]`。自动 PDF 编译仅用于项目从 Markdown 生成的 LaTeX，模型直接生成的 LaTeX 源码需先审阅。
 
 ### 使用已有 Python 环境启动
 
@@ -87,20 +89,8 @@ python app.py run --video "E:\Video\第26讲.mp4" --out 26_output_textbook \
 | **截图** | 全部关键帧按时间排序的画廊，支持按时间过滤、灯箱翻页 |
 | **文件** | 工作区里所有产物的清单：**点表头按名称/大小/修改时间排序（再点反向，目录永远置顶）**、预览、下载、打包 ZIP、删除工作区 |
 
-![运行与日志](docs/screenshots/running.png)
-
-<p>
-  <img src="docs/screenshots/preview.png" width="49%" alt="Markdown 预览" />
-  <img src="docs/screenshots/frames.png" width="49%" alt="截图画廊" />
-</p>
-
 深色 / 浅色主题（右上角切换，记在 localStorage），地址栏带 `?view=` `?ws=` 参数，
 刷新或收藏都能回到原处。
-
-<p>
-  <img src="docs/screenshots/files.png" width="49%" alt="文件清单" />
-  <img src="docs/screenshots/light.png" width="49%" alt="浅色主题" />
-</p>
 
 
 运行器支持分段执行，跑长视频时不用每次从头来：
@@ -276,8 +266,6 @@ generative-ai-for-beginners、pytorch/tutorials、openmlsys、jupyter-book），
 > 编号、目录、配图、索引这些不能错的东西由程序生成，模型只负责写字——
 > 于是每章讲的板书、每页的截图、每条索引就一定对得上。
 
-![报告预览](docs/screenshots/report.png)
-
 ### 导出格式：选了就按它交付
 
 界面/命令行的「导出格式」不是摆设：
@@ -367,14 +355,14 @@ CLI 打印、界面结果卡片、`manifest.json` 里都是同一套说法，并
 
 ```
 chat        OpenAI 兼容 /v1/chat/completions
-responses   OpenAI Responses API（Codex 订阅走这个）
+responses   OpenAI Responses API
 anthropic   Anthropic Messages API（x-api-key + anthropic-version）
 gemini      generateContent
 ```
 
 内置 20 个 provider：ollama / lmstudio / vllm / deepseek / moonshot / zhipu / dashscope /
-siliconflow / openrouter / openai / anthropic / gemini / codex / opencode-go /
-claude-code / copilot / minimax / groq / xai / mistral。`--wire` 可强制指定，`auto` 按 base_url 推断；
+siliconflow / openrouter / openai / anthropic / gemini / opencode-go /
+minimax / groq / xai / mistral。`--wire` 可强制指定，`auto` 按 base_url 推断；
 provider 自带的 `client_shapes`（Originator / User-Agent / anthropic-beta 等）会一起发出去，
 这样订阅型 coding plan 才认。
 
@@ -391,13 +379,13 @@ provider 自带的 `client_shapes`（Originator / User-Agent / anthropic-beta �
 
 Key 按 provider 分开记在浏览器本地（`localStorage`，切换预设时自动存取），
 不会因为换了一家服务就把上一家的 Key 覆盖掉；保存进配置的仍是当前这一家的。
-另外 `--provider` 在 CLI 里也能直接用，配合 `api_keys.json`（magpie）或环境变量无需再填 Key。
+另外 `--provider` 在 CLI 里也能直接用。密钥优先使用显式配置，其次读取对应环境变量，再查找本机 `~/.config/magpie/providers.json` 中同名服务的密钥。
 
 ```bash
 # 自动推断：base_url 里有 anthropic → messages API
-python app.py report WS --provider claude-code --api-model claude-sonnet-4-5
-# Codex 订阅走 responses
-python app.py report WS --provider codex --api-model gpt-5.1-codex
+python app.py report WS --provider anthropic --api-model claude-sonnet-4-5
+# OpenAI API
+python app.py report WS --provider openai --api-model gpt-4.1
 # 本地小模型：自动 tiny 档位
 python app.py report WS --provider ollama --api-model qwen3:0.6b
 ```
@@ -456,8 +444,6 @@ python app.py report BV16HWa6DEsq_output --offline --media ocr
 引擎下请使用 `ocr`。OCR 后端自动探测：Windows 自带
 `Windows.Media.Ocr`（经 PowerShell 调用，零依赖）→ `rapidocr` → `tesseract`；
 结果缓存在 `frames/_ocr/<帧名>.txt`。灯箱里点「读画面文字」可以单帧验证：
-
-![OCR 画面文字](docs/screenshots/ocr.png)
 
 材料里的每一段都带「画面文字」，模板提示词要求模型涉及公式/数字/参数时以它为准；
 校验阶段还会检查图片引用是否真实存在、时间戳是否覆盖到片段。

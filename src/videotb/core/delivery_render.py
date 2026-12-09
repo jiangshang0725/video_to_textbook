@@ -13,26 +13,6 @@ from .evidence import asset_path, require
 from .generation import write_notebook
 from .publication import _path_key, is_media, release_path
 
-MATH_COMMANDS = frozenset("""
-alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi rho
-sigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
-frac dfrac tfrac sqrt sum prod int iint lim log ln exp sin cos tan cot max min inf sup
-cdot times div pm mp le leq ge geq neq approx sim equiv propto infty partial nabla
-left right langle rangle lvert rvert vert mid in notin subset subseteq cup cap setminus emptyset
-to mapsto rightarrow leftarrow Rightarrow Leftarrow Leftrightarrow forall exists
-mathbf mathrm mathit mathsf mathcal mathbb boldsymbol vec hat bar overline underline dot ddot
-ldots cdots vdots ddots degree circ text quad qquad
-""".split())
-PMATRIX = re.compile(r"\\begin\{pmatrix\}(.*?)\\end\{pmatrix\}", re.S)
-
-
-def _matrix_cells(match):
-    rows = [row.split("&") for row in match[1].split(r"\\")]
-    require(len({len(row) for row in rows}) == 1 and all(cell.strip() for row in rows for cell in row),
-            "矩阵的行列格式无效")
-    return " ".join(cell for row in rows for cell in row)
-
-
 def _time(ms):
     seconds, fraction = divmod(ms, 1000)
     minutes, seconds = divmod(seconds, 60)
@@ -168,20 +148,6 @@ def _notebook(title, document, catalog, folder):
     return results
 
 
-def _validate_tex_input(markdown):
-    # The legacy renderer passes math and listings through to TeX.
-    for match in exporters.MATH_OR_CODE.finditer(markdown):
-        math = match[1]
-        if math is None:
-            continue
-        math = PMATRIX.sub(_matrix_cells, math)
-        macros = re.findall(r"\\([A-Za-z]+|.)", math)
-        require(set(macros) <= MATH_COMMANDS | {",", ";", "!", " ", "{", "}", "|", "%", "_", "&"}
-                and "^^" not in math and not re.search(r"(?<!\\)[%#&]", math)
-                and math.count("{") == math.count("}"), "公式含有不支持的 TeX 控制序列")
-    require(r"\end{lstlisting}" not in markdown and "\x00" not in markdown, "正文含有不支持的 TeX 控制序列")
-
-
 def _pdf_pages(path, compilation_log):
     with path.open("rb") as stream:
         if not stream.read(8).startswith(b"%PDF-") or stream.seek(0, 2) < 8:
@@ -256,7 +222,6 @@ def render_delivery(root, folder, title, plan, document, catalog, project_files,
     if "generated_project/" in planned:
         validation["warnings"].extend(_write_project(folder / "generated_project", project_files))
     if "lesson.tex" in planned:
-        _validate_tex_input(markdown)
         path = folder / "lesson.tex"
         path.write_text(exporters.md_to_tex(markdown, title=title), encoding="utf-8")
         if plan.pdf_enabled:

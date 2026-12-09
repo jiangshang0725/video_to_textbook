@@ -74,9 +74,13 @@ def file_response(path: Path, *, download: bool = False, content_type: str | Non
     ctype = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     if path.suffix.lower() in (".md", ".txt", ".json", ".srt", ".vtt", ".tsv"):
         ctype = "text/plain; charset=utf-8"
-    headers = {"Cache-Control": "no-cache"}
-    if download:
+    headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
+    inline_types = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"}
+    passive = ctype.startswith(("text/plain", "audio/", "video/")) or ctype in inline_types
+    if download or not passive:
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(path.name)}"
+    if not passive:
+        ctype = "application/octet-stream"
     return Response(status=200, body=path.read_bytes(), content_type=ctype, headers=headers)
 
 

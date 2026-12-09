@@ -15,7 +15,6 @@ from videotb import cli, config
 from videotb.config import Settings, migrate_settings
 from videotb.core import Cancelled, PipelineError
 from videotb.core import generation as gen
-from videotb.core.delivery_render import _validate_tex_input
 from videotb.core.exporters import md_to_tex
 from videotb.core.llm import LLMConfig, Usage
 from videotb.core.report import generate_report
@@ -30,10 +29,14 @@ class OutputContractTests(unittest.TestCase):
         code = chr(96)
         variables = "${DATE} ${TIME}"
         markdown = f"# IDE\n\n在模板里输入 {code}# @Time : {variables}{code}，公式仍可以用 $x+1$。"
-        _validate_tex_input(markdown)
         tex = md_to_tex(markdown)
         self.assertIn(r"\texttt{\# @Time : \$\{DATE\} \$\{TIME\}}", tex)
         self.assertIn("$x+1$", tex)
+
+    def test_tex_derivation_checks_math_commands_before_rendering(self):
+        with self.assertRaisesRegex(PipelineError, "不支持的 TeX 控制序列"):
+            md_to_tex(r"# 讲义" + "\n\n" + r"$\unknownmacro{abc}$")
+        self.assertIn(r"$\frac{1}{2}$", md_to_tex(r"比值 $\frac{1}{2}$。"))
 
     def test_default_and_explicit_template(self):
         self.assertEqual(Settings().report_template, "auto")
