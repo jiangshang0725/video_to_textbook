@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""环境自检：``python tools/doctor.py``（或 ``pixi run doctor``）。
+"""环境自检：``uv run python tools/doctor.py``。
 
 逐项检查运行所需的外部依赖，并把结论打印成一张表，
 方便在跑长任务前先确认「是不是环境问题」。
@@ -111,9 +111,9 @@ def main() -> int:
     print("-" * 66)
     if missing:
         print(f"缺少依赖：{' '.join(missing)}")
-        print("安装：pixi install   或   pip install " + " ".join(missing))
+        print("安装：uv sync --locked --extra notebook")
         return 1
-    print("环境就绪。启动界面：python app.py")
+    print("环境就绪。启动界面：uv run --locked python app.py")
     return 0
 
 

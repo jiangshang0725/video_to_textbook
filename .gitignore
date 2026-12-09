@@ -1,6 +1,5 @@
-# pixi 环境
-.pixi/*
-!.pixi/config.toml
+# 旧版创建的本地环境
+.pixi/
 
 # Python
 __pycache__/

@@ -2,7 +2,7 @@
 """标准库 HTTP 服务：路由 + 静态资源 + SSE。
 
 只用 http.server，避免为了一个本地界面引入 fastapi/uvicorn/pydantic
-（当前 pixi 环境里这三个都没有，离线也要能跑）。
+（本地服务无需安装这三个依赖）。
 """
 
 from __future__ import annotations

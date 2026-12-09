@@ -20,16 +20,20 @@ Whisper 转写 → 关键帧抽取 → 字幕与截图按时间对齐成粗稿 �
 
 ## 快速开始
 
-0.7 预发布支持四类受众预设。工作区可用 `python app.py report WS --audience academic` 生成带引用和数字校验的学术讲义。已有证据包可复用来生成其他交付。详见 [受众预设和导出格式](docs/e1_presets.md) 与 [版本记录](CHANGELOG.md)。
+0.7 预发布支持四类受众预设。工作区可用 `uv run --locked videotb report WS --audience academic` 生成带引用和数字校验的学术讲义。已有证据包可复用来生成其他交付。详见 [受众预设和导出格式](docs/e1_presets.md) 与 [版本记录](CHANGELOG.md)。
 
 用 pip 安装时，如需导出开发预设的 Notebook，请安装 `videotb[notebook]`。自动 PDF 编译仅用于项目从 Markdown 生成的 LaTeX，模型直接生成的 LaTeX 源码需先审阅。
 
-### 使用已有 Python 环境启动
+### 从源码安装与运行
+
+先安装 uv，在项目根目录执行以下命令。项目选用 Python 3.12，依赖由 `uv.lock` 锁定。处理视频还需要 FFmpeg，在系统 PATH 或应用设置中指定即可。[安装 uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```powershell
-# 在项目根目录执行；也可使用 pixi run ui
-python app.py
+uv sync --locked --extra notebook
+uv run --locked --extra notebook python app.py
 ```
+
+第二条命令启动本地界面，默认地址为 `http://127.0.0.1:8765`。如果只需要讲义而不导出 Notebook，可以省略 `--extra notebook`。已经配好 PyTorch/CUDA 的用户可以继续用现有环境的 Python 解释器执行 `app.py` 和 `tools/doctor.py`。
 
 新配置默认按内容自动选模板，对齐 `jiangshang0725/video-textbook-agent` 的教材、
 Notebook、LaTeX 和工程目录输出。已有配置保留手动选项；要启用对齐行为，
@@ -38,24 +42,13 @@ Notebook、LaTeX 和工程目录输出。已有配置保留手动选项；要启
 软件操作手册保持 Markdown 输出，不恢复已下线的 DOCX。
 完整变更、验证结果和限制见 [输出对齐检查记录](docs/output-alignment.md)。
 
-```bash
-# 0) 环境（已经装过 pixi 的话）
-pixi install
+```powershell
+# 自检 ffmpeg、Whisper、OpenCV 和 CUDA
+uv run --locked python tools/doctor.py
 
-# 1) 打开界面（默认 http://127.0.0.1:8765，自动开浏览器）
-pixi run ui
-#   等价于
-python app.py
-
-# 2) 自检：ffmpeg / whisper / opencv / CUDA 是否就绪
-pixi run doctor
-
-# 3) 命令行跑一次
-python app.py run --video "E:\Video\第26讲.mp4" --out 26_output_textbook \
-                  --whisper-model small --fixed-interval 15
+# 从命令行处理视频
+uv run --locked videotb run --video "E:\Video\第26讲.mp4" --out 26_output_textbook --whisper-model small --fixed-interval 15
 ```
-
-没有 pixi 也能用，只要 `python -c "import whisper, cv2, tqdm"` 能过，并确保 `ffmpeg` 在 PATH 里。
 
 ## 界面
 
@@ -139,9 +132,9 @@ python app.py run --video "E:\Video\第26讲.mp4" --out 26_output_textbook \
 第一张卡里贴链接就能下，下完自动填进「视频文件」，接着点运行即可；也可以只用命令行：
 
 ```bash
-python app.py download "https://www.bilibili.com/video/BVxxxx"   # 只下载
-python app.py download "https://example.com/lecture.mp4" -o D:\videos
-python app.py run --url "https://www.bilibili.com/video/BVxxxx" --out demo_output
+uv run --locked videotb download "https://www.bilibili.com/video/BVxxxx"   # 只下载
+uv run --locked videotb download "https://example.com/lecture.mp4" -o D:\videos
+uv run --locked videotb run --url "https://www.bilibili.com/video/BVxxxx" --out demo_output
 #                 ↑ 不给 --video、只给 --url 时，会先下载再继续跑（一条龙）
 ```
 
@@ -383,11 +376,11 @@ Key 按 provider 分开记在浏览器本地（`localStorage`，切换预设时�
 
 ```bash
 # 自动推断：base_url 里有 anthropic → messages API
-python app.py report WS --provider anthropic --api-model claude-sonnet-4-5
+uv run --locked videotb report WS --provider anthropic --api-model claude-sonnet-4-5
 # OpenAI API
-python app.py report WS --provider openai --api-model gpt-4.1
+uv run --locked videotb report WS --provider openai --api-model gpt-4.1
 # 本地小模型：自动 tiny 档位
-python app.py report WS --provider ollama --api-model qwen3:0.6b
+uv run --locked videotb report WS --provider ollama --api-model qwen3:0.6b
 ```
 
 ### 为什么不会退化成「只有音频」
@@ -409,20 +402,20 @@ python app.py report WS --provider ollama --api-model qwen3:0.6b
 
 ```bash
 # 本地 Ollama（默认）
-python app.py report BV16HWa6DEsq_output --online
+uv run --locked videotb report BV16HWa6DEsq_output --online
 
 # 分页生成（默认，弱模型也图文对得上）；换成一次写整篇
-python app.py report BV16HWa6DEsq_output --online --mode paged
-python app.py report BV16HWa6DEsq_output --online --mode doc --api-model deepseek-chat
+uv run --locked videotb report BV16HWa6DEsq_output --online --mode paged
+uv run --locked videotb report BV16HWa6DEsq_output --online --mode doc --api-model deepseek-chat
 
 # DeepSeek / Kimi / GLM / OpenAI / vLLM / LM Studio
 set VIDEOTB_API_KEY=sk-xxx
-python app.py report BV16HWa6DEsq_output --online \
+uv run --locked videotb report BV16HWa6DEsq_output --online \
     --api-base https://api.deepseek.com/v1 --api-model deepseek-chat \
     --template markdown_lesson --export auto
 
 # 只想先看看素材包长什么样：不调用模型
-python app.py report BV16HWa6DEsq_output --offline --media ocr
+uv run --locked videotb report BV16HWa6DEsq_output --offline --media ocr
 ```
 
 界面「报告与大模型」卡片里可以选模板 / 引擎 / 导出格式；`--engine structured` 保留旧的分段 JSON
@@ -454,7 +447,7 @@ python app.py report BV16HWa6DEsq_output --offline --media ocr
 video_to_textbook/
 ├── app.py                     统一入口（无参数 = 起界面）
 ├── video_to_textbook.py       旧入口兼容层（参数原样透传）
-├── pixi.toml / pyproject.toml 环境与打包元数据
+├── pyproject.toml / uv.lock   依赖、锁文件与打包元数据
 ├── src/videotb/
 │   ├── config.py              默认参数、ffmpeg 探测、API 预设、配置持久化
 │   ├── cli.py                 命令行子命令：run / serve / list / rough / report / templates
@@ -500,7 +493,7 @@ video_to_textbook/
 设计上刻意做了四件事：
 
 1. **core 不依赖 server**。`pipeline.run(settings, action)` 既能被 CLI 调，也能被作业线程调，Web 只是外壳。
-2. **服务端只用标准库**。这台机器的 pixi 环境里没有 fastapi/uvicorn/pydantic，为一个本地界面装一堆依赖不划算；路由和 SSE 都是手写的，离线能跑。
+2. **服务端只用标准库**。本地界面、路由和 SSE 无需安装独立 Web 框架，断网时也能启动。
 3. **素材与产物分离**。`ai_input_package/` 是输入（可复用于别的模型/工具），`target_output/` 是输出（含原始返回与校验报告），重跑生成不用重新抽帧和 OCR。
 4. **模板与代码解耦**。模板是 YAML 文件，换格式只用改文件；校验按模板的 `required_sections` 走，不写死章节名。
 
@@ -537,15 +530,15 @@ video_to_textbook/
 ## 命令行
 
 ```bash
-python app.py serve [--host 127.0.0.1] [--port 8765] [--no-browser]
-python app.py download <URL> [-o DIR] [--cookies-browser chrome] [--max-height 720]
-python app.py run   --video V --out DIR [--action download|full|transcribe|frames|rough|materials|report]
-python app.py run   --url URL --out DIR        # 只给链接：先下载再跑
-python app.py list
-python app.py rough <工作区>
-python app.py report <工作区> [--template <id>] [--engine doc|structured] [--export auto|markdown|ipynb|tex]
-python app.py templates
-python -m videotb ...        # 装过包之后等价
+uv run --locked videotb serve [--host 127.0.0.1] [--port 8765] [--no-browser]
+uv run --locked videotb download <URL> [-o DIR] [--cookies-browser chrome] [--max-height 720]
+uv run --locked videotb run   --video V --out DIR [--action download|full|transcribe|frames|rough|materials|report]
+uv run --locked videotb run   --url URL --out DIR        # 只给链接：先下载再跑
+uv run --locked videotb list
+uv run --locked videotb rough <工作区>
+uv run --locked videotb report <工作区> [--template <id>] [--engine doc|structured] [--export auto|markdown|ipynb|tex]
+uv run --locked videotb templates
+uv run --locked python -m videotb ...  # 等价入口
 ```
 
 `run` 保留旧参数：`--whisper-model --fixed-interval --scene-threshold --min-gap
@@ -555,10 +548,10 @@ python -m videotb ...        # 装过包之后等价
 --chunk-sec --max-segments --offline-report --auto-report --media --ocr-engine`。
 
 ```bash
-python app.py templates                     # 列出模板：id / 导出类型 / 名称 / 说明
-python app.py report <工作区> --online      # 走配置里的模型
-python app.py report <工作区> --offline --media ocr   # 只建素材包 + 本地规则整理
-python app.py report <工作区> --engine structured     # 旧的分段拼装
+uv run --locked videotb templates                     # 列出模板：id / 导出类型 / 名称 / 说明
+uv run --locked videotb report <工作区> --online      # 走配置里的模型
+uv run --locked videotb report <工作区> --offline --media ocr   # 只建素材包 + 本地规则整理
+uv run --locked videotb report <工作区> --engine structured     # 旧的分段拼装
 ```
 
 ## HTTP 接口
@@ -594,21 +587,21 @@ API 密钥来源，优先级从高到低：配置文件里的 `api_key` → 当�
 
 ## 开发
 
-```bash
-pixi run doctor                       # 环境自检
-python -m compileall src              # 语法检查
-python app.py serve --no-browser &    # 起服务
-python tools/mock_llm.py --port 8899  # 可选：单独起 mock 大模型
-python tools/smoke_test.py            # 端到端：起作业→SSE→产物→报告→接口→越权
-python tools/functional_test.py       # 离线功能测试：14 个模块 130+ 断言（不用 GPU、不联网）
-python tools/api_test.py              # 接口测试：临时端口起真服务，逐个打接口（不占 8765）
-python tools/test_regressions.py      # 安全/一致性：脱敏、路径、CORS、截断下载、VTT、旧 PDF
-python tools/test_fixes.py            # 纯离线回归：tex 落盘 / 错误信息 / 档位 / 工作区过滤
+```powershell
+uv run --locked python tools/doctor.py
+uv run --locked python -m compileall src              # 语法检查
+uv run --locked videotb serve --no-browser  # 起服务，在另一个终端运行测试
+uv run --locked python tools/mock_llm.py --port 8899  # 可选：单独起 mock 大模型
+uv run --locked --extra notebook python tools/smoke_test.py            # 端到端：起作业→SSE→产物→报告→接口→越权
+uv run --locked python tools/functional_test.py       # 离线功能测试：14 个模块 130+ 断言（不用 GPU、不联网）
+uv run --locked python tools/api_test.py              # 接口测试：临时端口起真服务，逐个打接口（不占 8765）
+uv run --locked python tools/test_regressions.py      # 安全/一致性：脱敏、路径、CORS、截断下载、VTT、旧 PDF
+uv run --locked python tools/test_fixes.py            # 纯离线回归：tex 落盘 / 错误信息 / 档位 / 工作区过滤
 ```
 
 `tools/functional_test.py` 覆盖 config / media / frames / rough / markdown / templates /
 router / package / generate / validate / pipeline / workspace / jobs / cli / docx 下线，
-可以用 `python tools/functional_test.py media frames` 只跑某几个模块；
+可以用 `uv run --locked python tools/functional_test.py media frames` 只跑某几个模块；
 `tools/api_test.py` 会另起 `127.0.0.1:0` 的服务实例，配置与工作区都落在 `.videotb/dbg/` 下。
 
 `tools/smoke_test.py` 会真实跑一次流水线（复用已有字幕跳过 Whisper），
