@@ -79,7 +79,7 @@ def file_response(path: Path, *, download: bool = False, content_type: str | Non
     passive = ctype.startswith(("text/plain", "audio/", "video/")) or ctype in inline_types
     if download or not passive:
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(path.name)}"
-    if not passive:
+    if not passive and not (download and content_type == "application/zip"):
         ctype = "application/octet-stream"
     return Response(status=200, body=path.read_bytes(), content_type=ctype, headers=headers)
 

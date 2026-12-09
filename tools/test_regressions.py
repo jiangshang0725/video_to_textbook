@@ -66,9 +66,14 @@ class RegressionTests(unittest.TestCase):
             path = Path(temporary) / "preview.html"
             path.write_text("<p>预览</p>", encoding="utf-8")
             result = file_response(path)
+            archive = Path(temporary) / "archive.zip"
+            archive.write_bytes(b"PK")
+            bundle = file_response(archive, download=True, content_type="application/zip")
         self.assertEqual(result.content_type, "application/octet-stream")
         self.assertEqual(result.headers["X-Content-Type-Options"], "nosniff")
         self.assertTrue(result.headers["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(bundle.content_type, "application/zip")
+        self.assertTrue(bundle.headers["Content-Disposition"].startswith("attachment;"))
 
     def test_tex_compile_uses_distribution_specific_restrictions(self):
         for distribution, expected in (
