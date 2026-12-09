@@ -1,3 +1,28 @@
+# videotb · 把视频课程变成可复习的讲义
+
+[English](#english) · [下载 v0.7.0-rc.1](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.1)
+
+一小时的课，复习时不用再来回拖进度条。**videotb** 把视频或音频转写并整理成按主题展开的讲义，把视频关键画面放在相关知识点旁，方便直接找到定义、推导和例题。
+
+- **一份素材，多种成品。** 按受众预设导出 Markdown、PDF、Jupyter Notebook 或题库。学术讲义可用一次模型请求完成写作和选图。
+- **引用可回查。** 讲义引用对应原始字幕片段和截图，方便核对原话与板书。
+- **导出前复算。** 支持校验百分数、向量和矩阵等数值等式，帮助发现算例中的错误。
+
+## English
+
+### videotb · Turn video lessons into notes worth revisiting
+
+When you need one worked example from an hour-long lecture, the timeline is a slow index. **videotb** transcribes video or audio, organizes the material into lecture notes by topic, and places key video frames beside the ideas they illustrate.
+
+- **One recording, several ways to use it.** Export Markdown, PDF, Jupyter Notebooks, or question banks, depending on the preset. An academic draft can be written and illustrated in one model request.
+- **Follow a point back to the lesson.** References point to the original subtitle segments and screenshots.
+- **Check the arithmetic before export.** The tool recalculates supported numerical equations involving percentages, vectors, and matrices.
+
+[Download v0.7.0-rc.1](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.1) · [Read the release documentation](https://github.com/jiangshang0725/video_to_textbook/tree/v0.7.0-rc.1#readme)
+
+<details>
+<summary>main 分支旧版使用说明 / Older main-branch documentation</summary>
+
 # videotb · 视频 → 图文教材 + 固定格式报告
 
 把一堂教学视频（B 站录屏、课程录像）压成一份**图文教材**：
@@ -7,8 +32,6 @@ Whisper 转写 → 关键帧抽取 → 字幕与截图按时间对齐成粗稿 �
 > 0.2 版把原来三个单文件脚本重构成 `src/videotb/` 分层包，并新增了本地网页界面。
 > 0.3 版接入 OpenAI 兼容 API，把粗稿整理成**结构固定的报告**（`report.md` / `report.json`）。
 > 旧脚本原样留在 `legacy/`，旧命令行用法继续可用。
-
-![工作室](docs/screenshots/studio.png)
 
 ## 它解决什么
 
@@ -73,20 +96,8 @@ python app.py run --video "E:\Video\第26讲.mp4" --out 26_output_textbook \
 | **截图** | 全部关键帧按时间排序的画廊，支持按时间过滤、灯箱翻页 |
 | **文件** | 工作区里所有产物的清单：**点表头按名称/大小/修改时间排序（再点反向，目录永远置顶）**、预览、下载、打包 ZIP、删除工作区 |
 
-![运行与日志](docs/screenshots/running.png)
-
-<p>
-  <img src="docs/screenshots/preview.png" width="49%" alt="Markdown 预览" />
-  <img src="docs/screenshots/frames.png" width="49%" alt="截图画廊" />
-</p>
-
 深色 / 浅色主题（右上角切换，记在 localStorage），地址栏带 `?view=` `?ws=` 参数，
 刷新或收藏都能回到原处。
-
-<p>
-  <img src="docs/screenshots/files.png" width="49%" alt="文件清单" />
-  <img src="docs/screenshots/light.png" width="49%" alt="浅色主题" />
-</p>
 
 
 运行器支持分段执行，跑长视频时不用每次从头来：
@@ -261,8 +272,6 @@ generative-ai-for-beginners、pytorch/tutorials、openmlsys、jupyter-book），
 > 编号、目录、配图、索引这些不能错的东西由程序生成，模型只负责写字——
 > 于是每章讲的板书、每页的截图、每条索引就一定对得上。
 
-![报告预览](docs/screenshots/report.png)
-
 ### 导出格式：选了就按它交付
 
 界面/命令行的「导出格式」不是摆设：
@@ -418,8 +427,6 @@ python app.py report BV16HWa6DEsq_output --offline --media ocr
 `--media off|ocr|vision` 三档，默认 `ocr`。OCR 后端自动探测：Windows 自带
 `Windows.Media.Ocr`（经 PowerShell 调用，零依赖）→ `rapidocr` → `tesseract`；
 结果缓存在 `frames/_ocr/<帧名>.txt`。灯箱里点「读画面文字」可以单帧验证：
-
-![OCR 画面文字](docs/screenshots/ocr.png)
 
 材料里的每一段都带「画面文字」，模板提示词要求模型涉及公式/数字/参数时以它为准；
 校验阶段还会检查图片引用是否真实存在、时间戳是否覆盖到片段。
@@ -619,3 +626,5 @@ router / package / generate / validate / pipeline / workspace / jobs / cli / doc
 - **DOCX 导出已下线**：产物只有 Markdown / LaTeX+PDF / Notebook / 工程树四类
   （界面、`/api/ws/{name}/docx`、`--action docx`、`md2docx` 子命令都已移除）。
   历史工作区里已有的 `.docx` 不会被删，仍可在「文件」页下载。
+
+</details>
