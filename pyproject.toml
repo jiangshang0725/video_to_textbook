@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "videotb"
-version = "0.7.0rc1"
+version = "0.7.0rc2"
 description = "视频 → 图文教材 + 固定格式报告：Whisper 转写、关键帧抽取、粗稿对齐、大模型分段整理、Markdown/LaTeX/Notebook 成册，带本地 Web UI"
 readme = "README.md"
 requires-python = ">=3.10"

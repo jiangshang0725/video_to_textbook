@@ -1,6 +1,6 @@
 # videotb · 把视频课程变成可复习的讲义
 
-[English](#english) · [下载 v0.7.0-rc.1](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.1)
+[English](#english) · [下载 v0.7.0-rc.2](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.2)
 
 一小时的课，复习时不用再来回拖进度条。**videotb** 把视频或音频转写并整理成按主题展开的讲义，把视频关键画面放在相关知识点旁，方便直接找到定义、推导和例题。
 
@@ -18,7 +18,7 @@ When you need one worked example from an hour-long lecture, the timeline is a sl
 - **Follow a point back to the lesson.** References point to the original subtitle segments and screenshots.
 - **Check the arithmetic before export.** The tool recalculates supported numerical equations involving percentages, vectors, and matrices.
 
-[Download v0.7.0-rc.1](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.1) · [Read the release documentation](https://github.com/jiangshang0725/video_to_textbook/tree/v0.7.0-rc.1#readme)
+[Download v0.7.0-rc.2](https://github.com/jiangshang0725/video_to_textbook/releases/tag/v0.7.0-rc.2) · [Read the release documentation](https://github.com/jiangshang0725/video_to_textbook/tree/v0.7.0-rc.2#readme)
 
 ---
 
